@@ -239,7 +239,16 @@ jeweils mit 7 $ Kommission pro Lot und 0,05 $ Slippage.
 der Datenfeed ist nicht dein Broker; News-Straddle nicht getestet. Gold war 2024–2026 ein starker Bullenmarkt
 (2000 → 5600 $). Echte Konten haben eher mehr Kosten als im Test (Slippage, Spread-Sprünge).
 
-<!--EDGE-->
+**Zusätzliche Suche nach einer besseren Strategie:** Danach habe ich **85 weitere Strategie-Varianten** getestet
+(Trendfolge auf H1, Uhrzeit- und Sitzungsregeln wie Asien-Range-Ausbruch, Mean-Reversion).
+Die Regeln wurden vorher festgelegt, auf 2024–2025 entwickelt, einmal auf 2026 geprüft und dann von einem
+unabhängigen Prüfer nachgebaut und auf **ungesehenen Daten von 2019–2023** (1,77 Mio. M1-Kerzen) getestet.
+- **Mean-Reversion und Uhrzeit-Regeln:** Keine übersteht die Kosten.
+- **Am nächsten kam ein H1-Trendfolge-Ausbruch** (Donchian-Kanal, Stops 16–65 $). 2024–2026 lag er im Plus
+  (+0,1 bis +0,18 R pro Trade), 2019–2023 aber nur bei ±0 (−0,001 bzw. +0,01 R), mit Standard-Spread im Minus,
+  bei Drawdowns von 54–80 R. Der Gewinn kam aus dem starken Gold-Trend 2024–2026, nicht aus einem dauerhaften Vorteil.
+- **Ergebnis: Keine Strategie hat den Test auf ungesehenen Daten bestanden.** Deshalb habe ich keine davon in den Bot eingebaut.
+  Bei 3000 $ wäre außerdem schon 0,01 Lot bei so weiten Stops oft mehr als 0,5 % Risiko.
 
 **Was das für dich heißt:** Erwarte **keinen** Dauerprofit. Mit den Standard-Einstellungen beobachtet der Bot,
 lernt mit Schatten-Trades und handelt erst, wenn sich eine Strategie auf deinem Konto nachweislich lohnt.

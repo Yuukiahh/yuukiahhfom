@@ -149,7 +149,7 @@ input bool   InpUseSqueeze         = true;   // Squeeze-Straddle (Buy-Stop + Sel
 input bool   InpUseImpulse         = true;   // Tick-Impuls (schnelle Bewegungen)
 input bool   InpUsePullback        = true;   // Trend-Pullback
 input ENUM_XAS_IMPEXEC InpImpulseExec = XAS_IMP_MARKET; // Ausfuehrung Tick-Impuls
-input double InpStopScale          = 2.0;    // Multiplikator fuer alle Stops und Ziele (groesser = weniger Kostenanteil)
+input double InpStopScale          = 2.0;    // Faktor fuer alle Stops/Ziele (groesser = weniger Kosten)
 input int    InpAtrPeriod          = 14;     // ATR-Periode (M1)
 input int    InpTrendEmaPeriod     = 50;     // Trend-EMA-Periode (M15)
 input int    InpRsiPeriod          = 7;      // RSI-Periode fuer Pullback (M1)
@@ -322,6 +322,8 @@ datetime   g_lastDupClose = 0;
 // live pending orders of the learning arms
 ulong      g_lpBuy  = 0;
 ulong      g_lpSell = 0;
+int        g_lpBuyArm  = -1;   // arm that placed the order (an order is never reused by another arm)
+int        g_lpSellArm = -1;
 datetime   g_lpBuyMod  = 0;
 datetime   g_lpSellMod = 0;
 
@@ -344,6 +346,12 @@ double     g_lastSentRisk = 0.0;
 // money management state
 double     g_commissionPerLot = 7.0;
 bool       g_commMeasured = false;
+// values of the learning file that only a live account can measure: a tester run passes them on unchanged
+double     g_fileExecPen = 0.0;
+int        g_fileExecN = 0;
+double     g_fileComm = 7.0;
+bool       g_fileCommMeasured = false;
+bool       g_fileBlocked = false;   // tester run that ignored a newer file: never overwrite it
 double     g_peak = 0.0;
 double     g_peakWritten = 0.0;
 bool       g_ddLocked = false;
@@ -823,6 +831,13 @@ double ArmScore(const int k)
    return(ArmMean(k) - InpConfidenceZ * ArmSE(k) - ExecPenalty());
   }
 
+// minimum time-weighted (recent) trade count for a release: half the minimum trade count,
+// but at most what about 2 trades per day can reach with the chosen half-life
+double RecentNeeded()
+  {
+   return(MathMin(0.5 * InpMinShadowTrades, 2.0 * MathMax(0.5, InpHalfLifeDays) / MathLog(2.0)));
+  }
+
 bool ArmGated(const int k)
   {
    if(!ArmEnabled(k))
@@ -832,7 +847,7 @@ bool ArmGated(const int k)
    // nTotal counts all trades ever, sW only the recent (time-weighted) ones:
    // both must be large enough, so an old sample cannot unlock an arm alone
    return(g_st[k].nTotal >= InpMinShadowTrades &&
-          g_st[k].sW >= 0.5 * InpMinShadowTrades &&
+          g_st[k].sW >= RecentNeeded() &&
           ArmScore(k) >= InpMinEdgeR);
   }
 
@@ -976,6 +991,8 @@ bool FileAllowed()
       return(false);
    if(g_isTester && !InpTesterUseFile)
       return(false);
+   if(g_fileBlocked)
+      return(false);
    return(true);
   }
 
@@ -1056,11 +1073,12 @@ void SaveLearning()
          WriteD(h, g_ssR[f][s], cs);
          WriteD(h, g_ssR2[f][s], cs);
         }
-   // the tester cannot measure real execution or commission: never pass those on
-   WriteD(h, g_isTester ? 0.0 : g_execPen, cs);
-   WriteI(h, g_isTester ? 0 : g_execN, cs);
-   WriteD(h, g_commissionPerLot, cs);
-   WriteI(h, (g_commMeasured && !g_isTester) ? 1 : 0, cs);
+   // the tester cannot measure real execution or commission: it writes back what the
+   // file held (measured on the live account), never its own simulated values
+   WriteD(h, g_isTester ? g_fileExecPen : g_execPen, cs);
+   WriteI(h, g_isTester ? g_fileExecN : g_execN, cs);
+   WriteD(h, g_isTester ? g_fileComm : g_commissionPerLot, cs);
+   WriteI(h, (g_isTester ? g_fileCommMeasured : g_commMeasured) ? 1 : 0, cs);
    FileWriteDouble(h, cs);
    FileClose(h);
    // replace the old file in one step, so a crash never leaves a half-written file
@@ -1135,10 +1153,14 @@ bool LoadLearning()
       PrintFormat("%s: Lerndatei passt nicht zu dieser Version/Einstellung - Lernen startet neu.", EA_NAME);
       return(false);
      }
+   g_fileExecPen = g_execPen;
+   g_fileExecN = g_execN;
    if(cm == 1 && comm >= 0.0 && comm < 1000.0)
      {
       g_commissionPerLot = comm;
       g_commMeasured = true;
+      g_fileComm = comm;
+      g_fileCommMeasured = true;
      }
    datetime now = TimeCurrent();
    // a tester run that starts before the time stored in the file would replay
@@ -1146,6 +1168,13 @@ bool LoadLearning()
    if(g_isTester && g_lastDecay > now)
      {
       ResetAllLearning();
+      g_fileBlocked = true;   // and do not overwrite the newer (e.g. live) file at the end of the test
+      g_fileExecPen = 0.0;
+      g_fileExecN = 0;
+      g_fileComm = 7.0;
+      g_fileCommMeasured = false;
+      g_commissionPerLot = 7.0;
+      g_commMeasured = false;
       PrintFormat("%s: Lerndatei stammt aus einem spaeteren Zeitraum - im Tester nicht verwendet.", EA_NAME);
       return(false);
      }
@@ -1871,6 +1900,7 @@ void EvaluateFilters(const MqlTick &t, const datetime gmt)
    bool rollover = (InpRolloverPauseMin > 0 && diff >= -InpRolloverPauseMin && diff <= 2 * InpRolloverPauseMin + 15);
    // open learning-arm trades are closed 5 minutes before the rollover (spread spikes hit the stops)
    g_rollFlat = (InpRolloverPauseMin > 0 && diff >= -5 && diff <= 2 * InpRolloverPauseMin + 15);
+   rollover = rollover || g_rollFlat;   // never open what would be closed a moment later
 
    double spread = t.ask - t.bid;
    // the absolute cap grows with the gold price (0.012 % of the price, e.g. 0.60 at 5000)
@@ -1881,8 +1911,8 @@ void EvaluateFilters(const MqlTick &t, const datetime gmt)
    bool atrOK    = (g_V >= InpMinAtrUSD && g_V <= InpMaxAtrUSD);
 
    g_inNews = NewsWindow(t.time);
-   bool newsOK = !(InpNewsMode == XAS_NEWS_AVOID && g_inNews);
    g_newsFlat = (InpNewsMode == XAS_NEWS_AVOID && NewsImminent(t.time, 120));
+   bool newsOK = !(InpNewsMode == XAS_NEWS_AVOID && (g_inNews || g_newsFlat));
 
    g_forceFlat = friClose || weekend || ((g_dayLocked || g_ddLocked) && InpCloseOnLimit);
 
@@ -2053,6 +2083,8 @@ void ShadowSqueezeSetup(const int k, const MqlTick &t)
   {
    double oldBuy  = g_st[k].pActive ? g_st[k].pBuy : 0.0;
    double oldSell = g_st[k].pActive ? g_st[k].pSell : 0.0;
+   double oldSl   = g_st[k].pActive ? g_st[k].pSlDist : 0.0;
+   double oldUnit = g_st[k].pUnit;
    g_st[k].pActive = false;
    g_st[k].pBuy = 0.0;
    g_st[k].pSell = 0.0;
@@ -2070,6 +2102,13 @@ void ShadowSqueezeSetup(const int k, const MqlTick &t)
       return;
    double unit = ArmUnit(k);
    double slDist = g_def[k].slK * unit;
+   // hysteresis for the stop distance as well: the ATR moves every bar, and every
+   // changed SL/TP of a resting order is a broker request
+   if(oldSl > 0.0 && oldUnit > 0.0 && MathAbs(slDist - oldSl) < MathMax(0.10 * oldSl, 2.0 * TickSize()))
+     {
+      slDist = oldSl;
+      unit = oldUnit;
+     }
    if(t.ask - t.bid > InpMaxSpreadToStop * slDist)
       return;
    double buf  = g_def[k].bufferK * g_V;
@@ -2087,19 +2126,22 @@ void ShadowSqueezeSetup(const int k, const MqlTick &t)
             return;
      }
    double minD = MinStopDist();
-   if(buy > 0.0 && buy < t.ask + minD)
-      buy = 0.0;      // breakout already happened - do not chase
-   if(sell > 0.0 && sell > t.bid - minD)
-      sell = 0.0;
-   if(buy <= 0.0 && sell <= 0.0)
-      return;
    // hysteresis: tiny level changes from bar to bar do not move the order
    // (every change is a broker request)
    double hyst = MathMax(0.10 * slDist, 2.0 * TickSize());
-   if(buy > 0.0 && oldBuy > 0.0 && MathAbs(buy - oldBuy) < hyst && oldBuy >= t.ask + minD)
+   if(buy > 0.0 && oldBuy > t.ask && MathAbs(buy - oldBuy) < hyst)
       buy = oldBuy;
-   if(sell > 0.0 && oldSell > 0.0 && MathAbs(sell - oldSell) < hyst && oldSell <= t.bid - minD)
+   if(sell > 0.0 && oldSell > 0.0 && oldSell < t.bid && MathAbs(sell - oldSell) < hyst)
       sell = oldSell;
+   // level already crossed: the breakout happened without us - do not chase.
+   // Closer than the broker minimum: a new order is not possible, but an order that is
+   // already waiting stays (the broker keeps it; the stops level only limits placing/moving)
+   if(buy > 0.0 && buy != oldBuy && buy < t.ask + minD)
+      buy = (buy > t.ask && oldBuy > t.ask) ? oldBuy : 0.0;
+   if(sell > 0.0 && sell != oldSell && sell > t.bid - minD)
+      sell = (sell < t.bid && oldSell > 0.0 && oldSell < t.bid) ? oldSell : 0.0;
+   if(buy <= 0.0 && sell <= 0.0)
+      return;
    g_st[k].pActive = true;
    g_st[k].pBuy    = (buy > 0.0) ? RoundPrice(buy) : 0.0;
    g_st[k].pSell   = (sell > 0.0) ? RoundPrice(sell) : 0.0;
@@ -2129,9 +2171,13 @@ void ShadowImpulseCheck(const int k, const MqlTick &t)
       else
          if(g_st[k].pSell <= 0.0 || MathAbs(ws - g_st[k].pSell) >= step)
             g_st[k].pSell = RoundPrice(ws);
-      g_st[k].pSlDist = sd;
-      g_st[k].pTpDist = td;
-      g_st[k].pUnit   = u;
+      // the stop distance follows the ATR only in steps of 10 % (fewer order changes)
+      if(g_st[k].pSlDist <= 0.0 || MathAbs(sd - g_st[k].pSlDist) >= MathMax(0.10 * sd, 2.0 * TickSize()))
+        {
+         g_st[k].pSlDist = sd;
+         g_st[k].pTpDist = td;
+         g_st[k].pUnit   = u;
+        }
       g_st[k].pActive = (g_st[k].pBuy > 0.0 || g_st[k].pSell > 0.0);
       return;
      }
@@ -2569,14 +2615,15 @@ void ImpulseDesired(const int k, const MqlTick &t, double &buy, double &sell, do
    if(t.ask - t.bid > InpMaxSpreadToStop * slDist)
       return;
    double minD = MinStopDist();
-   // the order sits at the trigger level; if the market is already closer than the
-   // broker minimum, wait (do not chase the price with a worse order)
+   // the order sits at the trigger level. Closer than the broker minimum, a NEW order is not
+   // possible (wait, do not chase with a worse price); an order already waiting there stays
+   // until the market crosses it (the stops level only limits placing/moving, not keeping)
    buy  = minAsk + D;
    sell = maxBid - D;
    if(buy < t.ask + minD)
-      buy = 0.0;
+      buy = (g_st[k].pActive && g_st[k].pBuy > t.ask) ? g_st[k].pBuy : 0.0;
    if(sell > t.bid - minD)
-      sell = 0.0;
+      sell = (g_st[k].pActive && g_st[k].pSell > 0.0 && g_st[k].pSell < t.bid) ? g_st[k].pSell : 0.0;
    if(g_def[k].trend)
      {
       if(g_trend > 0)
@@ -2611,8 +2658,11 @@ void SyncSide(const int dir, const double want, const double slDist, const doubl
    // daily request budget used up: an order that can no longer follow the shadow is removed
    bool budgetGone = (g_reqToday >= InpMaxRequestsPerDay);
    datetime lastTouch = (dir > 0) ? g_lpBuyMod : g_lpSellMod;
+   // an order placed for another arm is removed, never modified for the new arm
+   // (its comment, stop rules and the live/shadow pairing belong to the old arm)
+   bool wrongArm = (ticket != 0 && ((dir > 0) ? g_lpBuyArm : g_lpSellArm) != arm);
 
-   if(want <= 0.0 || budgetGone)
+   if(want <= 0.0 || budgetGone || wrongArm)
      {
       if(ticket == 0)
          return;
@@ -2662,11 +2712,13 @@ void SyncSide(const int dir, const double want, const double slDist, const doubl
       if(dir > 0)
         {
          g_lpBuy = tk;
+         g_lpBuyArm = arm;
          g_lpBuyMod = t.time;
         }
       else
         {
          g_lpSell = tk;
+         g_lpSellArm = arm;
          g_lpSellMod = t.time;
         }
       return;
@@ -2767,6 +2819,10 @@ void NewsStraddleTick(const MqlTick &t)
       g_stBuy = 0;
    if(g_stSell != 0 && !OrderSelect(g_stSell))
       g_stSell = 0;
+   // the orders vanished without a fill (deleted by hand, EA re-initialised): this release is over
+   if(g_stPlaced && !g_stDone && g_stBuy == 0 && g_stSell == 0 &&
+      SecondsBetween(t.time, g_stEvent) >= InpStraddleExpireSec)
+      g_stDone = true;
 
    // limits / weekend: remove straddle orders that are still waiting
    if((g_forceFlat || g_ddLocked || g_dayLocked) && (g_stBuy != 0 || g_stSell != 0))
@@ -2810,8 +2866,10 @@ void NewsStraddleTick(const MqlTick &t)
       g_stDone = true;   // too late for this release
       return;
      }
+   if(t.time < g_backoffUntil)
+      return;   // short backoff after "too many requests": try again (toEvent < 5 still ends it)
    if(!TerminalTradingAllowed() || !(g_isDemo || g_isTester || InpAllowRealAccount) || !g_stopOrdersAllowed ||
-      !ReqBudgetOK(t.time) || t.time < g_lossPauseUntil ||
+      g_reqToday >= InpMaxRequestsPerDay || t.time < g_lossPauseUntil ||
       g_dayLocked || g_ddLocked || g_forceFlat || g_posCount > 0 || g_tradesToday >= InpMaxTradesPerDay)
      {
       g_stDone = true;
@@ -2994,7 +3052,7 @@ string ArmStatusText(const int k)
       return("aus");
    if(k == g_liveArm)
       return(g_warmup ? "LIVE (Mindest-Lot)" : "LIVE");
-   if(InpLearningGate && (g_st[k].nTotal < InpMinShadowTrades || g_st[k].sW < 0.5 * InpMinShadowTrades))
+   if(InpLearningGate && (g_st[k].nTotal < InpMinShadowTrades || g_st[k].sW < RecentNeeded()))
       return("lernt");
    if(ArmGated(k))
      {
@@ -3040,8 +3098,16 @@ void UpdatePanel(const MqlTick &t)
             for(int k = 0; k < NUM_ARMS; k++)
                if(ArmEnabled(k) && g_st[k].nTotal > most)
                   most = g_st[k].nTotal;
-            status = StringFormat("LERNT (%d/%d Schatten-Trades) - noch kein Live-Handel",
-                                  MathMin(most, InpMinShadowTrades), InpMinShadowTrades);
+            double mostW = 0.0;
+            for(int k = 0; k < NUM_ARMS; k++)
+               if(ArmEnabled(k))
+                  mostW = MathMax(mostW, g_st[k].sW);
+            if(InpLearningGate && most >= InpMinShadowTrades && mostW >= RecentNeeded())
+               status = "KEIN VORTEIL nach Kosten - beobachtet nur";
+            else
+               status = StringFormat("LERNT (%d/%d, aktuell %.0f/%.0f) - kein Live-Handel",
+                                     MathMin(most, InpMinShadowTrades), InpMinShadowTrades,
+                                     MathMin(mostW, RecentNeeded()), RecentNeeded());
             sc = clrDeepSkyBlue;
            }
          else
@@ -3124,8 +3190,8 @@ void UpdatePanel(const MqlTick &t)
       PanelLine(li++, StringFormat("%-8s %7d  %+.2f  %+.2f  %s", g_def[k].name, g_st[k].nTotal,
                                    ArmMean(k), ArmScore(k), st), c);
      }
-   PanelLine(li++, StringFormat("Freigabe: >= %d Schatten-Trades und Score > %+.2fR",
-                                InpMinShadowTrades, InpMinEdgeR), clrDimGray);
+   PanelLine(li++, StringFormat("Freigabe: >= %d Trades (aktuell >= %.0f) und Score >= %+.2fR",
+                                InpMinShadowTrades, RecentNeeded(), InpMinEdgeR), clrDimGray);
    PanelBackground(li);
    ChartRedraw(0);
   }
@@ -3296,6 +3362,11 @@ int OnInit()
 
    g_commissionPerLot = (InpCommissionPerLot >= 0.0) ? InpCommissionPerLot : 7.0;
    g_commMeasured = false;
+   g_fileBlocked = false;
+   g_fileExecPen = 0.0;
+   g_fileExecN = 0;
+   g_fileComm = 7.0;
+   g_fileCommMeasured = false;
    if(InpResetLearning)
      {
       SaveLearning();
@@ -3317,6 +3388,9 @@ int OnInit()
    g_lpSell = 0;
    g_stBuy = 0;
    g_stSell = 0;
+   g_stPlaced = false;
+   g_stDone = false;
+   g_stEvent = 0;
    g_dayKey = 0;
 
    // equity peak and drawdown lock survive restarts (terminal global variables)
@@ -3462,7 +3536,10 @@ void OnTick()
    // live terminal: ticks that arrive while OnTick/OnTimer is busy (e.g. waiting for the broker)
    // are never delivered as events; replay them for the shadow engine after such a call
    static long s_lastMsc = 0;
-   if(!g_isTester && g_mayHaveDropped && s_lastMsc > 0 && t.time_msc > s_lastMsc + 1)
+   // only short gaps (a busy handler, not a disconnect): those come from the local tick cache
+   // without a long synchronisation wait that would delay the risk management below
+   if(!g_isTester && g_mayHaveDropped && s_lastMsc > 0 && t.time_msc > s_lastMsc + 1 &&
+      t.time_msc - s_lastMsc <= 60000)
      {
       MqlTick mis[];
       int n = CopyTicksRange(_Symbol, mis, COPY_TICKS_INFO, (ulong)(s_lastMsc + 1), (ulong)(t.time_msc - 1));
