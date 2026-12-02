@@ -174,7 +174,7 @@ Um den Tageswechsel (17 Uhr New York) wird pausiert, weil die Spreads dort explo
 **News-Filter:** Standard: 15 Minuten vor und nach wichtigen USD-News nicht handeln (außer der News-Straddle).
 
 **Lern-Engine:** *Min. Schatten-Trades* (100), *Min. Vorteil* (0.02 R), *Vorsichts-Faktor* (1.5), *Halbwertszeit* (10 Tage).
-Zusätzlich müssen genug Trades aus den letzten Wochen stammen (bei 10 Tagen Halbwertszeit ca. 29 „aktuelle“ Trades).
+Zusätzlich müssen genug Trades aus den letzten Wochen stammen (bei 10 Tagen Halbwertszeit 17 „aktuelle“ Trades, das schafft eine Strategie mit etwa 2 Trades pro Werktag).
 Höherer Vorsichts-Faktor bedeutet weniger, aber besser abgesicherte Live-Trades. Die strengen Werte sind Absicht:
 Der Bot prüft 8 Strategien gleichzeitig und immer wieder. Mit lockeren Werten gibt er sonst irgendwann
 eine Strategie frei, die nur Glück hatte.
@@ -190,8 +190,8 @@ etwa halbiert (aber nicht ins Plus gedreht).
 ## 5. Das Info-Panel lesen
 
 ```
-XAU Adaptive Scalper v1.20   [DEMO]  Hedging
-Status : LERNT (64/100, aktuell 22/29) - kein Live-Handel
+XAU Adaptive Scalper v1.21   [DEMO]  Hedging
+Status : LERNT (64/100, aktuell 12/17) - kein Live-Handel
 Konto  : Equity 3000.00   Heute +0.00 (+0.00%)
 Risiko : 0.50%/Trade x1.00   DD 0.0% (Stopp 10.0%)
 Markt  : Spread 0.18 (Schnitt 0.17)  ATR(M1) 1.85  Trend AUF
@@ -209,10 +209,12 @@ PB-R          64  -0.08  -0.25  lernt
 
 - **n** = Anzahl Schatten-Trades. **E[R]** = vorsichtig geschätzter Durchschnitt pro Trade in R.
   **Score** = untere Sicherheitsgrenze. Erst Score ≥ +0,02 (bei n ≥ 100) bedeutet „bereit“.
-- **aktuell 22/29**: Neuere Trades zählen mehr (Halbwertszeit). Für eine Freigabe müssen genug Trades
-  aus den letzten Wochen da sein, nicht nur alte.
+- **aktuell 12/17**: Neuere Trades zählen mehr (Halbwertszeit). Für eine Freigabe müssen genug Trades
+  aus den letzten Wochen da sein, nicht nur alte. Beide Zahlen müssen bei derselben Strategie erreicht sein.
 - **KEIN VORTEIL nach Kosten - beobachtet nur**: Es gibt genug Daten, aber keine Strategie lohnt sich gerade.
   Das ist laut Backtest der häufigste Zustand.
+- **BEREIT - aber Sitzung gesperrt**: Eine Strategie hat einen Vorteil, darf aber zu dieser Uhrzeit nicht handeln
+  (Sitzungsfilter). Sie wird live gehandelt, sobald ihre Sitzung beginnt.
 - Status-Wörter:
   - **lernt**: zu wenige Daten.
   - **kein Vorteil**: verliert nach Kosten, wird nicht gehandelt.
@@ -275,7 +277,10 @@ Damit der Bot nicht wochenlang live lernen muss:
    (es wird beim Laden um höchstens 3 Tage „gealtert“). Die gemessene Ausführungsqualität und Kommission
    werden aus dem Tester nicht übernommen, die misst der Bot live selbst.
 6. Ein Test, der **vor** dem Zeitraum einer vorhandenen Lerndatei beginnt, benutzt diese Datei nicht
-   (sonst wüsste der Bot im Test schon, was „in der Zukunft“ passiert).
+   (sonst wüsste der Bot im Test schon, was „in der Zukunft“ passiert). Die Datei wird dann am Ende des Tests
+   auch **nicht überschrieben**, das Ergebnis dieses Tests geht verloren (das Journal sagt es dir).
+   Für ein neues Vortraining über denselben Zeitraum (z. B. nach einem Lauf mit dem falschen Modell)
+   **„Gelerntes beim Start löschen“ = true** setzen oder die Datei `XAS_<Symbol>_<Magic>.bin` in `Common\Files` löschen.
 
 **Hinweise:**
 - Im Tester gibt es keinen Wirtschaftskalender. Der Bot nimmt dort vereinfacht jeden Donnerstag (Arbeitslosenzahlen)

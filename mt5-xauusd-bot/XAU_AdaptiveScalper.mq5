@@ -22,7 +22,7 @@
 //|  No profit is guaranteed. Test on a demo account first.          |
 //+------------------------------------------------------------------+
 #property copyright   "XAU Adaptive Scalper - personal use"
-#property version     "1.10"
+#property version     "1.21"
 #property description "Adaptiver XAUUSD-Scalper: Squeeze-Straddle, Tick-Impuls, Trend-Pullback, News-Straddle."
 #property description "Alle Strategien laufen als Schatten-Trades mit; live handelt nur eine Strategie mit"
 #property description "nachgewiesenem aktuellem Vorteil. Kein Gewinn garantiert - zuerst auf Demo testen."
@@ -31,7 +31,7 @@
 // Constants
 //--------------------------------------------------------------------
 #define EA_NAME        "XAU Adaptive Scalper"
-#define EA_VERSION     "1.20"
+#define EA_VERSION     "1.21"
 #define NUM_ARMS       8            // learning arms
 #define NEWS_ARM       8            // index of the news-straddle definition
 #define NUM_DEFS       9            // learning arms + news straddle
@@ -832,10 +832,12 @@ double ArmScore(const int k)
   }
 
 // minimum time-weighted (recent) trade count for a release: half the minimum trade count,
-// but at most what about 2 trades per day can reach with the chosen half-life
+// but at most 80 % of what 2 trades per weekday keep up (the decay also runs over weekends).
+// A whole number, so the gate, the arm rows, the status line and the footer agree.
 double RecentNeeded()
   {
-   return(MathMin(0.5 * InpMinShadowTrades, 2.0 * MathMax(0.5, InpHalfLifeDays) / MathLog(2.0)));
+   return(MathCeil(MathMin(0.5 * InpMinShadowTrades,
+                           0.8 * 2.0 * (5.0 / 7.0) * MathMax(0.5, InpHalfLifeDays) / MathLog(2.0))));
   }
 
 bool ArmGated(const int k)
@@ -1175,7 +1177,8 @@ bool LoadLearning()
       g_fileCommMeasured = false;
       g_commissionPerLot = 7.0;
       g_commMeasured = false;
-      PrintFormat("%s: Lerndatei stammt aus einem spaeteren Zeitraum - im Tester nicht verwendet.", EA_NAME);
+      PrintFormat("%s: Lerndatei stammt aus einem spaeteren Zeitraum - im Tester nicht verwendet und am Ende NICHT ueberschrieben. " +
+                  "Fuer ein neues Vortraining 'Gelerntes beim Start loeschen' = true setzen oder die Datei loeschen.", EA_NAME);
       return(false);
      }
    // knowledge from a tester pre-training (or a long break) is aged by at most 3 days
@@ -2142,6 +2145,15 @@ void ShadowSqueezeSetup(const int k, const MqlTick &t)
       sell = (sell < t.bid && oldSell > 0.0 && oldSell < t.bid) ? oldSell : 0.0;
    if(buy <= 0.0 && sell <= 0.0)
       return;
+   // a kept order inside the broker minimum cannot be modified at the broker:
+   // keep its stop distance and volume too, so shadow and live order stay identical
+   if(oldSl > 0.0 && oldUnit > 0.0 &&
+      ((buy > 0.0 && buy == oldBuy && buy < t.ask + minD) ||
+       (sell > 0.0 && sell == oldSell && sell > t.bid - minD)))
+     {
+      slDist = oldSl;
+      unit   = oldUnit;
+     }
    g_st[k].pActive = true;
    g_st[k].pBuy    = (buy > 0.0) ? RoundPrice(buy) : 0.0;
    g_st[k].pSell   = (sell > 0.0) ? RoundPrice(sell) : 0.0;
@@ -2171,8 +2183,14 @@ void ShadowImpulseCheck(const int k, const MqlTick &t)
       else
          if(g_st[k].pSell <= 0.0 || MathAbs(ws - g_st[k].pSell) >= step)
             g_st[k].pSell = RoundPrice(ws);
-      // the stop distance follows the ATR only in steps of 10 % (fewer order changes)
-      if(g_st[k].pSlDist <= 0.0 || MathAbs(sd - g_st[k].pSlDist) >= MathMax(0.10 * sd, 2.0 * TickSize()))
+      // the stop distance follows the ATR only in steps of 10 % (fewer order changes),
+      // and not while a waiting order sits inside the broker minimum (the live order
+      // cannot be modified there, so the shadow must not change it either)
+      double mD = MinStopDist();
+      bool locked = (g_st[k].pBuy > 0.0 && g_st[k].pBuy < t.ask + mD) ||
+                    (g_st[k].pSell > 0.0 && g_st[k].pSell > t.bid - mD);
+      if(g_st[k].pSlDist <= 0.0 ||
+         (!locked && MathAbs(sd - g_st[k].pSlDist) >= MathMax(0.10 * sd, 2.0 * TickSize())))
         {
          g_st[k].pSlDist = sd;
          g_st[k].pTpDist = td;
@@ -2891,10 +2909,14 @@ void NewsStraddleTick(const MqlTick &t)
      }
    if(g_lpBuy != 0 || g_lpSell != 0)
       DeleteAllOurPendings();
+   if(TimeCurrent() < g_backoffUntil)
+      return;   // throttled while clearing: nothing placed yet -> try again after the backoff
    g_lastSentArm  = NEWS_ARM;
    g_lastSentUnit = 1.0;
    g_lastSentRisk = sl;
-   g_stBuy  = PlacePending(1, t.ask + dist, lots, sl, tp, NEWS_ARM);
+   g_stBuy = PlacePending(1, t.ask + dist, lots, sl, tp, NEWS_ARM);
+   if(g_stBuy == 0 && TimeCurrent() < g_backoffUntil)
+      return;   // Buy-Stop throttled, nothing placed -> try both sides again after the backoff
    g_stSell = PlacePending(-1, t.bid - dist, lots, sl, tp, NEWS_ARM);
    g_stPlaced = true;
    if((g_stBuy == 0) != (g_stSell == 0))
@@ -2905,12 +2927,20 @@ void NewsStraddleTick(const MqlTick &t)
          g_stBuy = 0;
       if(g_stSell != 0 && DeletePending(g_stSell))
          g_stSell = 0;
-      g_stDone = true;
+      if(g_stBuy == 0 && g_stSell == 0 && TimeCurrent() < g_backoffUntil)
+        {
+         g_stPlaced = false;   // removed, only throttled: try both again (toEvent < 5 still ends it)
+         return;
+        }
+      g_stDone = true;         // a leg still at the broker is removed by the expiry/done path above
       return;
      }
    if(g_stBuy == 0 && g_stSell == 0)
      {
-      g_stDone = true;
+      if(TimeCurrent() < g_backoffUntil)
+         g_stPlaced = false;   // throttled: try again after the backoff
+      else
+         g_stDone = true;
       return;
      }
    PrintFormat("%s: News-Straddle fuer '%s' um %s: Buy-Stop %.2f / Sell-Stop %.2f, %.2f Lot, SL %.2f USD",
@@ -3094,20 +3124,32 @@ void UpdatePanel(const MqlTick &t)
       else
          if(g_liveArm < 0)
            {
+            // decided per arm: both counts must come from the same arm
             int most = 0;
-            for(int k = 0; k < NUM_ARMS; k++)
-               if(ArmEnabled(k) && g_st[k].nTotal > most)
-                  most = g_st[k].nTotal;
             double mostW = 0.0;
+            bool enough = false, ready = false;
+            double need = RecentNeeded();
             for(int k = 0; k < NUM_ARMS; k++)
-               if(ArmEnabled(k))
-                  mostW = MathMax(mostW, g_st[k].sW);
-            if(InpLearningGate && most >= InpMinShadowTrades && mostW >= RecentNeeded())
-               status = "KEIN VORTEIL nach Kosten - beobachtet nur";
+              {
+               if(!ArmEnabled(k))
+                  continue;
+               if(g_st[k].nTotal > most)
+                  most = g_st[k].nTotal;
+               mostW = MathMax(mostW, g_st[k].sW);
+               if(g_st[k].nTotal >= InpMinShadowTrades && g_st[k].sW >= need)
+                  enough = true;
+               if(ArmGated(k))
+                  ready = true;
+              }
+            if(ready)
+               status = "BEREIT - aber Sitzung gesperrt, kein Live-Handel";
             else
-               status = StringFormat("LERNT (%d/%d, aktuell %.0f/%.0f) - kein Live-Handel",
-                                     MathMin(most, InpMinShadowTrades), InpMinShadowTrades,
-                                     MathMin(mostW, RecentNeeded()), RecentNeeded());
+               if(InpLearningGate && enough)
+                  status = "KEIN VORTEIL nach Kosten - beobachtet nur";
+               else
+                  status = StringFormat("LERNT (%d/%d, aktuell %.0f/%.0f) - kein Live-Handel",
+                                        (most < InpMinShadowTrades ? most : InpMinShadowTrades), InpMinShadowTrades,
+                                        MathMin(MathFloor(mostW), need), need);
             sc = clrDeepSkyBlue;
            }
          else
@@ -3451,6 +3493,8 @@ void OnDeinit(const int reason)
    EventKillTimer();
    DeleteAllOurPendings();
    SaveLearning();
+   if(g_isTester && g_fileBlocked)
+      PrintFormat("%s: Ergebnis dieses Tests wurde NICHT gespeichert (neuere Lerndatei vorhanden).", EA_NAME);
    if(!g_isOptim)
       PrintLearningReport();
    ObjectsDeleteAll(0, PANEL_PREFIX);
