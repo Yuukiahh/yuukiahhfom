@@ -4,6 +4,11 @@
 // translated EA with a using-directive) plus a few global typedefs (uchar, ushort, uint,
 // ulong, datetime, color, string).  Only functions/constants that are really implemented
 // are declared: any other MQL5 API use is a compile error by construction.
+//
+// The EA translation unit sees exactly the function set of DESIGN_SPEC sec 14.  A few
+// further MQL5 functions are implemented for the simulator's own use and tests; they are
+// declared only when MT5SIM_EXTENDED_API is defined (the runtime defines it, the EA does
+// not), so an EA that uses them fails to compile.
 #pragma once
 
 #include <cfloat>
@@ -709,7 +714,9 @@ struct MqlTradeResult {
 // Common functions
 int GetLastError();
 void ResetLastError();
+#ifdef MT5SIM_EXTENDED_API
 void SetUserError(ushort user_error);
+#endif  // MT5SIM_EXTENDED_API
 bool IsStopped();
 int MQLInfoInteger(ENUM_MQL_INFO_INTEGER property_id);
 int TerminalInfoInteger(ENUM_TERMINAL_INFO_INTEGER property_id);
@@ -719,20 +726,30 @@ string AccountInfoString(ENUM_ACCOUNT_INFO_STRING property_id);
 bool EventSetTimer(int seconds);
 void EventKillTimer();
 double TesterStatistics(ENUM_STATISTICS statistic_id);
+#ifdef MT5SIM_EXTENDED_API
 void Sleep(int milliseconds);
+#endif  // MT5SIM_EXTENDED_API
 
 // ---- time
 datetime TimeCurrent();
+#ifdef MT5SIM_EXTENDED_API
 datetime TimeCurrent(MqlDateTime& dt_struct);
+#endif  // MT5SIM_EXTENDED_API
 datetime TimeTradeServer();
+#ifdef MT5SIM_EXTENDED_API
 datetime TimeTradeServer(MqlDateTime& dt_struct);
+#endif  // MT5SIM_EXTENDED_API
 datetime TimeLocal();
+#ifdef MT5SIM_EXTENDED_API
 datetime TimeLocal(MqlDateTime& dt_struct);
 datetime TimeGMT();
+#endif  // MT5SIM_EXTENDED_API
 bool TimeToStruct(datetime value, MqlDateTime& dt_struct);
 datetime StructToTime(const MqlDateTime& dt_struct);
 string TimeToString(datetime value, int mode = TIME_DATE | TIME_MINUTES);
+#ifdef MT5SIM_EXTENDED_API
 datetime StringToTime(const string& value);
+#endif  // MT5SIM_EXTENDED_API
 uint GetTickCount();
 ulong GetTickCount64();
 ulong GetMicrosecondCount();
@@ -751,12 +768,15 @@ bool StringToLower(string& string_var);
 ushort StringGetCharacter(const string& string_value, int pos);
 bool StringSetCharacter(string& string_var, int pos, ushort character);
 string ShortToString(ushort symbol_code);
+#ifdef MT5SIM_EXTENDED_API
 string CharToString(uchar char_code);
 int StringTrimLeft(string& string_var);
 int StringTrimRight(string& string_var);
 bool StringInit(string& string_var, int new_len = 0, ushort character = 0);
 int StringCompare(const string& string1, const string& string2, bool case_sensitive = true);
+#endif  // MT5SIM_EXTENDED_API
 
+#ifdef MT5SIM_EXTENDED_API
 // StringSplit(string, separator, result[])
 int StringSplit_impl(const string& s, ushort sep, ArrRef<string> out);
 template <class A, enable_if_array_t<A> = 0>
@@ -764,6 +784,7 @@ int StringSplit(const string& string_value, ushort separator, A& result) {
   static_assert(std::is_same<arr_elem_t<A>, string>::value, "StringSplit: result must be a string array");
   return StringSplit_impl(string_value, separator, to_ref(result));
 }
+#endif  // MT5SIM_EXTENDED_API
 
 std::string EncodeString(const string& s, uint codepage);           // MQL string -> bytes
 string DecodeBytes(const unsigned char* p, int n, uint codepage);  // bytes -> MQL string
@@ -885,18 +906,22 @@ double MathSqrt(double v);
 double MathPow(double base, double exponent);
 double MathExp(double v);
 double MathLog(double v);
+#ifdef MT5SIM_EXTENDED_API
 double MathLog10(double v);
+#endif  // MT5SIM_EXTENDED_API
 double MathFloor(double v);
 double MathCeil(double v);
 double MathRound(double v);
 double MathSin(double v);
 double MathCos(double v);
+#ifdef MT5SIM_EXTENDED_API
 double MathTan(double v);
 double MathArctan(double v);
 double MathArcsin(double v);
 double MathArccos(double v);
 double MathTanh(double v);
 double MathMod(double a, double b);
+#endif  // MT5SIM_EXTENDED_API
 bool MathIsValidNumber(double v);
 double NormalizeDouble(double value, int digits);
 
@@ -906,6 +931,7 @@ inline int ArraySize(const A& a) {
   auto r = to_ref(a);
   return r.size() * RowTraits<arr_elem_t<A> >::cols;
 }
+#ifdef MT5SIM_EXTENDED_API
 template <class A, enable_if_array_t<A> = 0>
 inline int ArrayRange(const A& a, int dim) {
   auto r = to_ref(a);
@@ -913,6 +939,7 @@ inline int ArrayRange(const A& a, int dim) {
   if (dim == 1 && RowTraits<arr_elem_t<A> >::cols > 1) return RowTraits<arr_elem_t<A> >::cols;
   return -1;
 }
+#endif  // MT5SIM_EXTENDED_API
 template <class A, enable_if_array_t<A> = 0>
 inline int ArrayResize(A& a, int new_size, int reserve_size = 0) {
   auto r = to_ref(a);
@@ -928,10 +955,12 @@ inline void ArrayFree(A& a) {
   auto r = to_ref(a);
   if (r.dynamic()) r.dyn_->free();
 }
+#ifdef MT5SIM_EXTENDED_API
 template <class A, enable_if_array_t<A> = 0>
 inline bool ArrayIsDynamic(const A& a) {
   return to_ref(a).dynamic();
 }
+#endif  // MT5SIM_EXTENDED_API
 template <class A, class V, enable_if_array_t<A> = 0>
 inline int ArrayInitialize(A& a, V value) {
   typedef arr_elem_t<A> E;
@@ -944,12 +973,14 @@ inline int ArrayInitialize(A& a, V value) {
   for (int i = 0; i < n; i++) p[i] = (S)value;
   return n;
 }
+#ifdef MT5SIM_EXTENDED_API
 template <class A, class V, enable_if_array_t<A> = 0>
 inline void ArrayFill(A& a, int start, int count, V value) {
   typedef arr_elem_t<A> E;
   auto r = to_ref(a);
   for (int i = start; i < start + count; i++) r[i] = (E)value;
 }
+#endif  // MT5SIM_EXTENDED_API
 template <class D, class S, enable_if_array_t<D> = 0, enable_if_array_t<S> = 0>
 inline int ArrayCopy(D& dst, const S& src, int dst_start = 0, int src_start = 0, int count = WHOLE_ARRAY) {
   typedef arr_elem_t<D> ED;
@@ -1021,18 +1052,26 @@ inline bool CharArrayToStruct(S& struct_object, const A& char_array, uint start_
 
 // ---- symbols / market info
 double SymbolInfoDouble(const string& name, ENUM_SYMBOL_INFO_DOUBLE prop_id);
+#ifdef MT5SIM_EXTENDED_API
 bool SymbolInfoDouble(const string& name, ENUM_SYMBOL_INFO_DOUBLE prop_id, double& double_var);
+#endif  // MT5SIM_EXTENDED_API
 long SymbolInfoInteger(const string& name, ENUM_SYMBOL_INFO_INTEGER prop_id);
+#ifdef MT5SIM_EXTENDED_API
 bool SymbolInfoInteger(const string& name, ENUM_SYMBOL_INFO_INTEGER prop_id, long& long_var);
+#endif  // MT5SIM_EXTENDED_API
 string SymbolInfoString(const string& name, ENUM_SYMBOL_INFO_STRING prop_id);
+#ifdef MT5SIM_EXTENDED_API
 bool SymbolInfoString(const string& name, ENUM_SYMBOL_INFO_STRING prop_id, string& string_var);
+#endif  // MT5SIM_EXTENDED_API
 bool SymbolInfoTick(const string& symbol, MqlTick& tick);
 bool SymbolInfoSessionTrade(const string& name, ENUM_DAY_OF_WEEK day_of_week, uint session_index, datetime& from,
                             datetime& to);
+#ifdef MT5SIM_EXTENDED_API
 bool SymbolInfoSessionQuote(const string& name, ENUM_DAY_OF_WEEK day_of_week, uint session_index, datetime& from,
                             datetime& to);
 bool SymbolSelect(const string& name, bool select);
 int Bars(const string& symbol_name, ENUM_TIMEFRAMES timeframe);
+#endif  // MT5SIM_EXTENDED_API
 
 // ---- series
 int CopyRates_pos(const string& sym, ENUM_TIMEFRAMES tf, int start_pos, int count, ArrRef<MqlRates> out);
@@ -1048,12 +1087,14 @@ int CopyRates(const string& symbol_name, ENUM_TIMEFRAMES timeframe, datetime sta
   static_assert(std::is_same<arr_elem_t<A>, MqlRates>::value, "CopyRates: array must be MqlRates[]");
   return CopyRates_time(symbol_name, timeframe, start_time, count, to_ref(rates_array));
 }
+#ifdef MT5SIM_EXTENDED_API
 template <class A, enable_if_array_t<A> = 0>
 int CopyRates(const string& symbol_name, ENUM_TIMEFRAMES timeframe, datetime start_time, datetime stop_time,
               A& rates_array) {
   static_assert(std::is_same<arr_elem_t<A>, MqlRates>::value, "CopyRates: array must be MqlRates[]");
   return CopyRates_range(symbol_name, timeframe, start_time, stop_time, to_ref(rates_array));
 }
+#endif  // MT5SIM_EXTENDED_API
 int CopyTicksRange_impl(const string& sym, ArrRef<MqlTick> out, uint flags, ulong from_msc, ulong to_msc);
 template <class A, enable_if_array_t<A> = 0>
 int CopyTicksRange(const string& symbol_name, A& ticks_array, uint flags = COPY_TICKS_ALL, ulong from_msc = 0,
@@ -1069,30 +1110,44 @@ bool OrderCalcProfit(ENUM_ORDER_TYPE action, const string& symbol, double volume
 bool OrderCalcMargin(ENUM_ORDER_TYPE action, const string& symbol, double volume, double price, double& margin);
 int PositionsTotal();
 ulong PositionGetTicket(int index);
+#ifdef MT5SIM_EXTENDED_API
 string PositionGetSymbol(int index);
 bool PositionSelect(const string& symbol);
+#endif  // MT5SIM_EXTENDED_API
 bool PositionSelectByTicket(ulong ticket);
 double PositionGetDouble(ENUM_POSITION_PROPERTY_DOUBLE property_id);
+#ifdef MT5SIM_EXTENDED_API
 bool PositionGetDouble(ENUM_POSITION_PROPERTY_DOUBLE property_id, double& double_var);
+#endif  // MT5SIM_EXTENDED_API
 long PositionGetInteger(ENUM_POSITION_PROPERTY_INTEGER property_id);
+#ifdef MT5SIM_EXTENDED_API
 bool PositionGetInteger(ENUM_POSITION_PROPERTY_INTEGER property_id, long& long_var);
+#endif  // MT5SIM_EXTENDED_API
 string PositionGetString(ENUM_POSITION_PROPERTY_STRING property_id);
+#ifdef MT5SIM_EXTENDED_API
 bool PositionGetString(ENUM_POSITION_PROPERTY_STRING property_id, string& string_var);
 int OrdersTotal();
+#endif  // MT5SIM_EXTENDED_API
 bool HistorySelect(datetime from_date, datetime to_date);
 bool HistorySelectByPosition(long position_id);
 int HistoryDealsTotal();
 ulong HistoryDealGetTicket(int index);
+#ifdef MT5SIM_EXTENDED_API
 bool HistoryDealSelect(ulong ticket);
+#endif  // MT5SIM_EXTENDED_API
 long HistoryDealGetInteger(ulong ticket_number, ENUM_DEAL_PROPERTY_INTEGER property_id);
 double HistoryDealGetDouble(ulong ticket_number, ENUM_DEAL_PROPERTY_DOUBLE property_id);
 string HistoryDealGetString(ulong ticket_number, ENUM_DEAL_PROPERTY_STRING property_id);
 int HistoryOrdersTotal();
 ulong HistoryOrderGetTicket(int index);
+#ifdef MT5SIM_EXTENDED_API
 bool HistoryOrderSelect(ulong ticket);
+#endif  // MT5SIM_EXTENDED_API
 long HistoryOrderGetInteger(ulong ticket_number, ENUM_ORDER_PROPERTY_INTEGER property_id);
 double HistoryOrderGetDouble(ulong ticket_number, ENUM_ORDER_PROPERTY_DOUBLE property_id);
+#ifdef MT5SIM_EXTENDED_API
 string HistoryOrderGetString(ulong ticket_number, ENUM_ORDER_PROPERTY_STRING property_id);
+#endif  // MT5SIM_EXTENDED_API
 
 // ---- files
 int FileOpen(const string& file_name, int open_flags, short delimiter = '\t', uint codepage = CP_ACP);
@@ -1102,13 +1157,17 @@ bool FileDelete(const string& file_name, int common_flag = 0);
 bool FileMove(const string& src_file_name, int common_flag, const string& dst_file_name, int mode_flags);
 bool FileCopy(const string& src_file_name, int common_flag, const string& dst_file_name, int mode_flags);
 bool FolderCreate(const string& folder_name, int common_flag = 0);
+#ifdef MT5SIM_EXTENDED_API
 bool FolderDelete(const string& folder_name, int common_flag = 0);
+#endif  // MT5SIM_EXTENDED_API
 bool FileSeek(int file_handle, long offset, int origin);
 ulong FileSize(int file_handle);
 ulong FileTell(int file_handle);
 void FileFlush(int file_handle);
 bool FileIsEnding(int file_handle);
+#ifdef MT5SIM_EXTENDED_API
 bool FileIsLineEnding(int file_handle);
+#endif  // MT5SIM_EXTENDED_API
 uint FileWriteString(int file_handle, const string& text_string, int length = -1);
 string FileReadString(int file_handle, int length = -1);
 uint FileWriteArray_impl(int h, const void* p, size_t elemSize, int count);

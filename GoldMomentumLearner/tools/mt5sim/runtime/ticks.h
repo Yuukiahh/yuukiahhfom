@@ -90,7 +90,7 @@ struct GenParams {
   int digits = 2;
   double startPrice = 1850.0;
   double annualVol = 0.16;        // annualised volatility of the mid price
-  double lowBound = 1800.0;       // soft reflecting band (price level stays roughly in it)
+  double lowBound = 1800.0;       // price band: mid reflected 5 spreads inside, restoring drift near the edges
   double highBound = 2700.0;
   double baseSpread = 0.18;       // typical spread in liquid hours (price units)
   double jumpsPerDay = 0.35;      // Poisson rate of price jumps
@@ -101,7 +101,7 @@ struct GenParams {
   double edgeContAtr = 1.6;       // continuation drift over the episode (in ATR(14) M5) if liquid & very tight
   double edgeRevAtr = 0.9;        // mean-reversion drift otherwise
   double edgeTightAtr = 2.2;      // range considered tight (rangeW <= x*ATR)
-  double edgeVeryTightAtr = 1.6;  // very tight
+  double edgeVeryTightAtr = 2.0;  // very tight
   int edgeLiquidFrom = 8;         // liquid hours [from,to) server time
   int edgeLiquidTo = 17;
   int edgeMinMinutes = 60;        // episode duration uniform in [min,max] minutes
@@ -119,6 +119,10 @@ struct GenStats {
   double minPrice = 1e300, maxPrice = -1e300;
 };
 bool GenerateSyntheticTicks(const GenParams& p, const std::string& outPath, GenStats& st, std::string& err);
+// key=value list of a synth spec (without "synth:"): world, seed, start_price, low, high, vol, spread,
+// jumps, weekend_gap, rate, edge_strength, edge_cont_atr, edge_rev_atr, edge_tight_atr,
+// edge_very_tight_atr, edge_liquid_from, edge_liquid_to, edge_min_minutes, edge_max_minutes, epoch
+bool ParseSynthSpec(const std::string& keyValues, GenParams& gp, int64_t* epochOut, std::string& err);
 
 // MT5 tick CSV export (<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\t<FLAGS>) -> tick file.
 bool ConvertMt5TickCsv(const std::string& csvPath, const std::string& outPath, int digits, std::string& err,

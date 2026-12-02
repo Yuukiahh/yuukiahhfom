@@ -10,6 +10,10 @@
 #include <string>
 #include <vector>
 
+// the runtime (unlike the EA translation unit) sees the extended API, see mt5sim_api.h
+#ifndef MT5SIM_EXTENDED_API
+#define MT5SIM_EXTENDED_API 1
+#endif
 #include "mt5sim_ea.h"
 #include "ticks.h"
 
@@ -143,7 +147,9 @@ struct SimConfig {
   AccountSpec acc;
   double slippage = 0.0;      // injected adverse slippage for market fills (price units)
   double slSlippage = 0.0;    // additional adverse slippage for SL fills (price units)
-  bool freezeBlocksClose = false;
+  bool freezeBlocksClose = false;  // market close of a position whose SL/TP is inside the freeze level -> FROZEN
+  bool allowReturnFilling = true;  // ORDER_FILLING_RETURN accepted for market orders (market execution)
+  bool fsyncOnFlush = false;       // FileFlush forces data to disk (fdatasync)
   long maxBars = 0;  // 0 = unlimited
   int period = api::PERIOD_M5;
   uint64_t seed = 1;

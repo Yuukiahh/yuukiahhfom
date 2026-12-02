@@ -20,9 +20,9 @@
 #define GML_FEATURE_SET          1
 #define GML_FEATURE_NAMES        "range_atr,break_atr,body_atr,close_pos,ema_slope,spread_atr,stop_atr,dir,tod_sin,tod_cos,vol_regime"
 
-#define GML_BLOB_MAGIC           1196246594
-#define GML_STATE_MAGIC          1196246099
-#define GML_MODEL_MAGIC          1196246093
+#define GML_BLOB_MAGIC           0x474D4C42      // "GMLB" blob header
+#define GML_STATE_MAGIC          0x474D4C53      // "GMLS" GMLState.magic
+#define GML_MODEL_MAGIC          0x474D4C4D      // "GMLM" GMLModel.magic (spec 7.1)
 #define GML_KIND_STATE           1
 #define GML_KIND_MODEL           2
 #define GML_FORMAT               1
@@ -415,6 +415,7 @@ datetime  g_lastBarOpen;
 GMLCand   g_cand;
 bool      g_hasCand;
 long      g_lastLiveMsc;
+bool      g_liveGapCheck;      // a long handler ran (training / replay step): fetch skipped ticks
 datetime  g_lastPosScan;
 
 // replay / catch-up engine (live only)
@@ -969,6 +970,21 @@ int GML_ObsAdd(const GMLObs &o, const int synced)
    ArrayResize(g_obsSync, n + 1, 64);
    g_obs[n] = o;
    g_obsSync[n] = synced;
+   // a position record of this signal already exists (reconstructed after a state loss and the
+   // observation re-created by the backfill): keep the link so the execution row gets its virtual R
+   if(g_obs[n].executed == 0)
+     {
+      int np = ArraySize(g_pos);
+      for(int i = 0; i < np; i++)
+        {
+         if(g_pos[i].obsId != 0 && g_pos[i].obsId == o.id)
+           {
+            g_obs[n].executed = 1;
+            g_obs[n].execTicket = g_pos[i].ticket;
+            break;
+           }
+        }
+     }
    return n;
   }
 
@@ -2514,8 +2530,7 @@ void GML_HandleObsClosed(const int idx, const bool replayMode)
    if(InpVerboseLog)
       GML_Verbose(StringFormat("OBS_CLOSE id=%I64d src=%d %s netR=%.3f reason=%s", o.id, o.source,
                                GML_DirName(o.dir), o.netR, GML_ExitReasonName(o.exitReason)));
-   if(o.executed != 0)
-      GML_LinkExecOnObsClose(o);
+   GML_LinkExecOnObsClose(o);         // closed-wait records of this id (no-op if there are none)
    if(!replayMode)
      {
       GML_SaveState();
@@ -3799,6 +3814,72 @@ void GML_ReconcilePositions()
       else
          GML_Event("POS_HISTORY_PENDING", StringFormat("ticket=%I64d no live position and no exit deal yet", (long)g_pos[i].ticket));
      }
+   GML_ResolveOrphanClosedWait();
+  }
+
+// executions.csv already holds the row of (obsId, ticket)?
+bool GML_ExecRowExists(const long obsId, const ulong ticket)
+  {
+   string path = g_folder + "executions.csv";
+   if(!g_folderReady || !FileIsExist(path, 0))
+      return false;
+   int h = FileOpen(path, FILE_READ | FILE_TXT | FILE_ANSI | FILE_SHARE_READ);
+   if(h == INVALID_HANDLE)
+      return false;
+   string prefix = StringFormat("%I64d,%I64d,", obsId, (long)ticket);
+   int plen = StringLen(prefix);
+   bool found = false;
+   int lineNo = 0;
+   while(!FileIsEnding(h) && lineNo < 1000000)
+     {
+      string line = FileReadString(h);
+      lineNo++;
+      if(StringLen(line) >= plen && StringSubstr(line, 0, plen) == prefix)
+        {
+         found = true;
+         break;
+        }
+     }
+   FileClose(h);
+   return found;
+  }
+
+// a crash between the dataset append and the state save leaves a closed-wait record whose
+// observation is no longer open (it was dropped as "already in dataset"): write the missing
+// execution row now instead of keeping the record forever
+void GML_ResolveOrphanClosedWait()
+  {
+   bool dirty = false;
+   for(int i = ArraySize(g_pos) - 1; i >= 0; i--)
+     {
+      if(i >= ArraySize(g_pos))
+         continue;
+      if(g_pos[i].stagePending != GML_POS_CLOSED_WAIT)
+         continue;
+      if(g_pos[i].obsId != 0 && GML_ObsFindOpen(g_pos[i].obsId) >= 0)
+         continue;                      // observation still open: row follows at its close
+      bool written = GML_ExecRowExists(g_pos[i].obsId, g_pos[i].ticket);
+      if(!written)
+        {
+         GMLPosHist hh;
+         ZeroMemory(hh);
+         bool okH = (GML_ReadPosHistory(g_pos[i].posId, hh) && hh.closed != 0);
+         int di = -1;
+         if(g_pos[i].obsId != 0)
+            di = GML_DsFind(g_pos[i].obsId);
+         double vr = 0.0;
+         if(di >= 0)
+            vr = g_ds[di].netR;
+         // without the exit deal the real R is unknown: no real-virtual deviation is recorded
+         GML_WriteExecRow(g_pos[i], hh, (di >= 0 && okH), vr);
+        }
+      GML_Event("POS_CLOSED_WAIT_RESOLVED", StringFormat("ticket=%I64d obs=%I64d execution row %s", (long)g_pos[i].ticket,
+                                                         g_pos[i].obsId, (written ? "already written" : "written now")));
+      GML_PosRemoveAt(i);
+      dirty = true;
+     }
+   if(dirty)
+      GML_SaveState();
   }
 
 //==================================================================
@@ -4507,6 +4588,7 @@ void GML_TrainAttempt(const int nClosed)
                                     m.valRPerSigBase, m.valDDCand, m.valDDBase);
    if(!accepted)
       g_lastAttemptText = g_lastAttemptText + " - " + reason;
+   g_liveGapCheck = true;            // training may take a while: check for skipped ticks
    GML_SaveState();
   }
 
@@ -4630,6 +4712,24 @@ void GML_MarkAllSynced()
       g_obsSync[i] = 1;
   }
 
+// Replay/live boundary (spec 2.1): the replay owns decisions D <= g_rpEnd (= bar open at start).
+// A bar is only evaluated when a tick of the following bar is seen. If no tick of the bar g_rpEnd
+// had arrived when the replay finished, the signal bar g_rpEnd-300 was never evaluated and the live
+// path would skip it (g_lastBarOpen already equals g_rpEnd). Re-arm the live new-bar detection so the
+// first live tick of that bar evaluates it exactly like an uninterrupted live run.
+void GML_LiveTakeOverLastBar()
+  {
+   long lastBar = (long)g_rpEnd - 300;
+   if((long)g_rpEnd <= 0 || lastBar <= 0)
+      return;
+   if((long)g_state.lastBarSeen >= lastBar || (long)g_state.lastSignalBarEvaluated >= lastBar)
+      return;
+   if((long)g_lastBarOpen != (long)g_rpEnd)
+      return;                       // live already moved to a later bar
+   g_lastBarOpen = (datetime)lastBar;
+   GML_Verbose(StringFormat("bar %s handed over to the live path", GML_TS((datetime)lastBar)));
+  }
+
 void GML_ReplaySetup()
   {
    g_rpSetupPending = false;
@@ -4678,6 +4778,7 @@ void GML_ReplaySetup()
       GML_MarkAllSynced();
       if(g_state.bootstrapDone == 0 && ArraySize(g_ds) > 0)
          g_state.bootstrapDone = 1;
+      GML_LiveTakeOverLastBar();     // nothing to replay: the current decision belongs to the live path
       return;
      }
    g_rpActive = true;
@@ -4788,13 +4889,38 @@ void GML_ReplayFinish()
   {
    GML_MarkAllSynced();
    g_rpActive = false;
-   g_rpHasCand = false;
+   g_liveGapCheck = true;            // live observations may have missed ticks during the replay steps
    if((long)g_rpLastSigLong > (long)g_state.lastSignalBarLong)
       g_state.lastSignalBarLong = g_rpLastSigLong;
    if((long)g_rpLastSigShort > (long)g_state.lastSignalBarShort)
       g_state.lastSignalBarShort = g_rpLastSigShort;
+   // A replay candidate that has not seen a tradable tick yet: its first tradable tick at or
+   // after D will be a live tick, so the live path resolves it (spec 2.1). A live candidate of a
+   // later bar exists only if a newer bar started, so the replay candidate is late by now.
+   if(g_rpHasCand)
+     {
+      if(!g_hasCand)
+        {
+         g_cand = g_rpCand;
+         g_hasCand = true;
+         GML_Event("REPLAY_CANDIDATE_HANDOVER", StringFormat("signal bar %s %s waits for its first tradable tick (live)",
+                   GML_TS(g_rpCand.signalBar), GML_DirName(g_rpCand.dir)));
+        }
+      else
+        {
+         MqlTick lt;
+         ZeroMemory(lt);
+         if(SymbolInfoTick(_Symbol, lt) && (long)lt.time - (long)g_rpCand.decision > (long)InpMaxEntryDelaySec)
+            GML_ReplayTryCandidate(lt);
+        }
+     }
+   g_rpHasCand = false;
+   if(g_rpEvalBars)
+      GML_LiveTakeOverLastBar();
    if((long)g_state.lastSignalBarEvaluated > (long)g_state.lastBarSeen)
       g_state.lastBarSeen = g_state.lastSignalBarEvaluated;
+   if((long)g_state.lastBarSeen > (long)g_state.lastSignalBarEvaluated)
+      g_state.lastSignalBarEvaluated = g_state.lastBarSeen;
    if(g_rpEvalBars)
      {
       g_state.bootstrapDone = 1;
@@ -4868,6 +4994,7 @@ void GML_ReplayStep()
       return;
      }
    g_rpRetries = 0;
+   g_liveGapCheck = true;            // OnTick events are dropped while this chunk is processed
    for(int j = 0; j < n; j++)
      {
       if(IsStopped())
@@ -4905,8 +5032,11 @@ void GML_LiveGapCatchup(const MqlTick &t)
    if(g_lastLiveMsc <= 0)
       return;
    long gap = msc - g_lastLiveMsc;
-   if(gap <= GML_LIVE_GAP_MS)
+   // OnTick is not called for ticks that arrive while a handler runs: fetch them after a gap
+   // or after a long handler (training, replay step), whatever the gap size
+   if(gap <= 0 || (gap <= GML_LIVE_GAP_MS && !g_liveGapCheck))
       return;
+   g_liveGapCheck = false;
    bool anySynced = false;
    int n = ArraySize(g_obs);
    for(int i = 0; i < n; i++)
@@ -4957,6 +5087,7 @@ void GML_LiveTryCandidate(const MqlTick &t)
       g_lastSigDecision = "UNGUELTIG (" + GML_EntryReasonCode(code) + ")";
       g_lastReason = why;
       GML_Verbose(StringFormat("signal %s %s invalid: %s", GML_TS(g_cand.signalBar), GML_DirName(g_cand.dir), why));
+      GML_SaveState();               // signal event: persist lastSignalBarEvaluated / lastBarSeen
       GML_UpdatePanel(true);
       return;
      }
@@ -4967,6 +5098,7 @@ void GML_LiveTryCandidate(const MqlTick &t)
    if(GML_ObsIdKnown(ob.id))
      {
       GML_Event("OBS_DUPLICATE_SKIPPED", StringFormat("live signal id=%I64d already known", ob.id));
+      GML_SaveState();
       return;
      }
    GML_ApplyPolicies(ob, g_cand.decision, false);
@@ -5588,6 +5720,7 @@ void GML_ResetGlobals()
    ZeroMemory(g_cand);
    g_hasCand = false;
    g_lastLiveMsc = 0;
+   g_liveGapCheck = false;
    g_lastPosScan = 0;
    g_rpActive = false;
    g_rpSetupPending = false;
@@ -5666,7 +5799,7 @@ bool GML_SetupFolder()
       string server = AccountInfoString(ACCOUNT_SERVER);
       string brokerTag = GML_Sanitize(StringSubstr(company, 0, 16)) + "_" + GML_Hex((ulong)GML_CrcString(company + "|" + server));
       string login = IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN));
-      string key = GML_Sanitize(_Symbol) + "_" + GML_ExitModeTag() + "_S" + GML_STRAT_TAG + "_M" + IntegerToString(InpMagic);
+      string key = StringFormat("%s_%s_S%s_M%I64d", GML_Sanitize(_Symbol), GML_ExitModeTag(), GML_STRAT_TAG, InpMagic);
       base = "GML\\" + brokerTag + "\\" + login + "\\" + key;
      }
    GML_CreateFolderPath(base);

@@ -26,6 +26,9 @@ struct RunOptions {
   bool cleanRoot = false;      // delete the simulated installation before the run
   bool verbose = true;
   bool progress = false;
+  // set by the CLI when the user chose them (scenarios otherwise use their own defaults)
+  bool ticksExplicit = false;
+  bool rangeExplicit = false;
 };
 
 // One simulated terminal session (tick store + terminal + EA)
@@ -35,6 +38,7 @@ class Session {
   TickStore store;
   std::unique_ptr<Terminal> term;
   double wallStart = 0;
+  double setupWall = 0;  // tick source resolution + warm-up (wall seconds)
   double eaWall = 0;
   std::string tickPath;
 

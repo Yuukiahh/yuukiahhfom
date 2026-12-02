@@ -841,7 +841,7 @@ uint32_t Terminal::doDeal(const MqlTradeRequest& rq, MqlTradeResult& res, bool f
     return TRADE_RETCODE_INVALID_VOLUME;
   bool fillOk = (rq.type_filling == ORDER_FILLING_FOK && (s.fillingFlags & SYMBOL_FILLING_FOK)) ||
                 (rq.type_filling == ORDER_FILLING_IOC && (s.fillingFlags & SYMBOL_FILLING_IOC)) ||
-                (rq.type_filling == ORDER_FILLING_RETURN);
+                (rq.type_filling == ORDER_FILLING_RETURN && cfg.allowReturnFilling);
   if (!fillOk) return TRADE_RETCODE_INVALID_FILL;
   if (s.exeMode == SYMBOL_TRADE_EXECUTION_INSTANT && rq.price > 0) {
     double ref = rq.type == ORDER_TYPE_BUY ? ask : bid;
@@ -878,6 +878,17 @@ uint32_t Terminal::doDeal(const MqlTradeRequest& rq, MqlTradeResult& res, bool f
   }
   openVol = std::round(openVol * 1e8) / 1e8;
   const bool opening = openVol > 1e-9;
+  if (target >= 0 && cfg.freezeBlocksClose && positions[(size_t)target].type != reqPosType) {
+    // optional broker rule: a position whose SL/TP lies inside the freeze level cannot be closed
+    const Position& p = positions[(size_t)target];
+    const int freeze = currentFreeze();
+    if (freeze > 0) {
+      const double fz = freeze * s.point + s.point * 1e-3;
+      bool frozen = p.type == POSITION_TYPE_BUY ? ((p.sl > 0 && bid - p.sl <= fz) || (p.tp > 0 && p.tp - bid <= fz))
+                                                 : ((p.sl > 0 && p.sl - ask <= fz) || (p.tp > 0 && ask - p.tp <= fz));
+      if (frozen) return TRADE_RETCODE_FROZEN;
+    }
+  }
   if (opening) {
     if (s.tradeMode == SYMBOL_TRADE_MODE_CLOSEONLY) return TRADE_RETCODE_CLOSE_ONLY;
     if (s.tradeMode == SYMBOL_TRADE_MODE_LONGONLY && !buy) return TRADE_RETCODE_LONG_ONLY;

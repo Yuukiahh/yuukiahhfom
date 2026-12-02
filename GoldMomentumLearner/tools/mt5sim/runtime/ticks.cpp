@@ -337,7 +337,7 @@ struct Bar {
 std::string GenParams::describe() const {
   char buf[512];
   snprintf(buf, sizeof buf,
-           "synth world=%s seed=%llu digits=%d start=%.2f vol=%.4f band=%.0f-%.0f spread=%.3f jumps=%.3f wgap=%.2f "
+           "synth gen=2 world=%s seed=%llu digits=%d start=%.2f vol=%.4f band=%.0f-%.0f spread=%.3f jumps=%.3f wgap=%.2f "
            "rate=%.3f edge=%.3f cont=%.3f rev=%.3f tight=%.2f vtight=%.2f liquid=%d-%d dur=%d-%d sess=%d-%d",
            world.c_str(), (unsigned long long)seed, digits, startPrice, annualVol, lowBound, highBound, baseSpread,
            jumpsPerDay, weekendGapSd, tickRateScale, edgeStrength, edgeContAtr, edgeRevAtr, edgeTightAtr,
@@ -393,7 +393,11 @@ bool GenerateSyntheticTicks(const GenParams& p, const std::string& outPath, GenS
   const double ouSd = 0.20;
   const double ouDiff = ouSd * std::sqrt(2.0 * ouTheta);
 
-  double mid = p.startPrice;
+  // band: the mid price is reflected 5 typical spreads inside the bounds, restoring drift
+  // starts 3% of the band width inside them
+  const double reflLo = p.lowBound + 5.0 * p.baseSpread, reflHi = std::max(reflLo + 1.0, p.highBound - 5.0 * p.baseSpread);
+  const double bandLo = reflLo + 0.03 * (reflHi - reflLo), bandHi = reflHi - 0.03 * (reflHi - reflLo);
+  double mid = std::min(reflHi, std::max(reflLo, p.startPrice));
   int32_t prevBid = 0, prevAsk = 0;
   bool havePrev = false;
 
@@ -540,10 +544,11 @@ bool GenerateSyntheticTicks(const GenParams& p, const std::string& outPath, GenS
         }
       }
     }
-    // soft band (only active outside [lowBound, highBound]): restoring drift, timescale 3 trading days
+    // price band [lowBound, highBound]: restoring drift near the edges (timescale 2 trading days),
+    // reflection at the bounds below (the mid price never leaves the band)
     double band = 0;
-    if (mid > p.highBound) band = -(mid - p.highBound) / (3.0 * sessSeconds);
-    if (mid < p.lowBound) band = (p.lowBound - mid) / (3.0 * sessSeconds);
+    if (mid > bandHi) band = -(mid - bandHi) / (2.0 * sessSeconds);
+    if (mid < bandLo) band = (bandLo - mid) / (2.0 * sessSeconds);
     dmid += (drift + band) * dt;
     // jumps (more likely around data releases)
     double jumpRate = p.jumpsPerDay / sessSeconds * (hourN >= 15.4 && hourN <= 16.7 ? 3.0 : 0.7);
@@ -552,7 +557,8 @@ bool GenerateSyntheticTicks(const GenParams& p, const std::string& outPath, GenS
       dmid += rng.uniform() < 0.5 ? -sz : sz;
     }
     mid += dmid;
-    if (mid < 10.0) mid = 10.0;
+    if (mid > reflHi) mid = std::max(reflLo, 2.0 * reflHi - mid);
+    if (mid < reflLo) mid = std::min(reflHi, 2.0 * reflLo - mid);
     // regime switching
     if (dt > 0 && rng.uniform() < dt / (regimeDurDays[regime] * sessSeconds)) {
       double u = rng.uniform();
@@ -754,6 +760,77 @@ static void mkdirs(const std::string& dir) {
   mkdir(dir.c_str(), 0755);
 }
 
+// key=value list of a synth spec (without the "synth:" prefix) -> generator parameters
+bool ParseSynthSpec(const std::string& rest, GenParams& gp, int64_t* epochOut, std::string& err) {
+  std::stringstream ss(rest);
+  std::string kv;
+  while (std::getline(ss, kv, ',')) {
+    if (kv.empty()) continue;
+    size_t e = kv.find('=');
+    if (e == std::string::npos) {
+      err = "synth spec: expected key=value, got '" + kv + "'";
+      return false;
+    }
+    std::string k = kv.substr(0, e), v = kv.substr(e + 1);
+    if (k == "world")
+      gp.world = v;
+    else if (k == "seed")
+      gp.seed = strtoull(v.c_str(), nullptr, 10);
+    else if (k == "start_price")
+      gp.startPrice = atof(v.c_str());
+    else if (k == "low")
+      gp.lowBound = atof(v.c_str());
+    else if (k == "high")
+      gp.highBound = atof(v.c_str());
+    else if (k == "vol")
+      gp.annualVol = atof(v.c_str());
+    else if (k == "spread")
+      gp.baseSpread = atof(v.c_str());
+    else if (k == "jumps")
+      gp.jumpsPerDay = atof(v.c_str());
+    else if (k == "weekend_gap")
+      gp.weekendGapSd = atof(v.c_str());
+    else if (k == "rate")
+      gp.tickRateScale = atof(v.c_str());
+    else if (k == "edge_strength")
+      gp.edgeStrength = atof(v.c_str());
+    else if (k == "edge_cont_atr")
+      gp.edgeContAtr = atof(v.c_str());
+    else if (k == "edge_rev_atr")
+      gp.edgeRevAtr = atof(v.c_str());
+    else if (k == "edge_tight_atr")
+      gp.edgeTightAtr = atof(v.c_str());
+    else if (k == "edge_very_tight_atr")
+      gp.edgeVeryTightAtr = atof(v.c_str());
+    else if (k == "edge_liquid_from")
+      gp.edgeLiquidFrom = atoi(v.c_str());
+    else if (k == "edge_liquid_to")
+      gp.edgeLiquidTo = atoi(v.c_str());
+    else if (k == "edge_min_minutes")
+      gp.edgeMinMinutes = atoi(v.c_str());
+    else if (k == "edge_max_minutes")
+      gp.edgeMaxMinutes = atoi(v.c_str());
+    else if (k == "epoch" && epochOut) {
+      if (!ParseServerTime(v, *epochOut)) {
+        err = "synth spec: bad epoch '" + v + "'";
+        return false;
+      }
+    } else {
+      err = "synth spec: unknown key '" + k + "'";
+      return false;
+    }
+  }
+  if (gp.highBound <= gp.lowBound + 2.0 * gp.baseSpread + 1.0) {
+    err = "synth spec: high must be above low";
+    return false;
+  }
+  if (gp.edgeMinMinutes < 1 || gp.edgeMaxMinutes < gp.edgeMinMinutes) {
+    err = "synth spec: need 1 <= edge_min_minutes <= edge_max_minutes";
+    return false;
+  }
+  return true;
+}
+
 bool ResolveTickSource(const std::string& spec, const std::string& cacheDir, int64_t fromSec, int64_t toSec,
                        int digits, std::string& pathOut, std::string& err, bool verbose) {
   std::string kind = spec, rest;
@@ -794,60 +871,7 @@ bool ResolveTickSource(const std::string& spec, const std::string& cacheDir, int
     // anchor: generation always starts at a fixed epoch (Monday) so that the same seed gives the
     // same price path regardless of the requested test start.
     int64_t epoch = DaysFromCivil(2020, 1, 6) * 86400;
-    std::stringstream ss(rest);
-    std::string kv;
-    while (std::getline(ss, kv, ',')) {
-      if (kv.empty()) continue;
-      size_t e = kv.find('=');
-      if (e == std::string::npos) {
-        err = "synth spec: expected key=value, got '" + kv + "'";
-        return false;
-      }
-      std::string k = kv.substr(0, e), v = kv.substr(e + 1);
-      if (k == "world")
-        gp.world = v;
-      else if (k == "seed")
-        gp.seed = strtoull(v.c_str(), nullptr, 10);
-      else if (k == "start_price")
-        gp.startPrice = atof(v.c_str());
-      else if (k == "vol")
-        gp.annualVol = atof(v.c_str());
-      else if (k == "spread")
-        gp.baseSpread = atof(v.c_str());
-      else if (k == "jumps")
-        gp.jumpsPerDay = atof(v.c_str());
-      else if (k == "weekend_gap")
-        gp.weekendGapSd = atof(v.c_str());
-      else if (k == "rate")
-        gp.tickRateScale = atof(v.c_str());
-      else if (k == "edge_strength")
-        gp.edgeStrength = atof(v.c_str());
-      else if (k == "edge_cont_atr")
-        gp.edgeContAtr = atof(v.c_str());
-      else if (k == "edge_rev_atr")
-        gp.edgeRevAtr = atof(v.c_str());
-      else if (k == "edge_tight_atr")
-        gp.edgeTightAtr = atof(v.c_str());
-      else if (k == "edge_very_tight_atr")
-        gp.edgeVeryTightAtr = atof(v.c_str());
-      else if (k == "edge_liquid_from")
-        gp.edgeLiquidFrom = atoi(v.c_str());
-      else if (k == "edge_liquid_to")
-        gp.edgeLiquidTo = atoi(v.c_str());
-      else if (k == "edge_min_minutes")
-        gp.edgeMinMinutes = atoi(v.c_str());
-      else if (k == "edge_max_minutes")
-        gp.edgeMaxMinutes = atoi(v.c_str());
-      else if (k == "epoch") {
-        if (!ParseServerTime(v, epoch)) {
-          err = "synth spec: bad epoch '" + v + "'";
-          return false;
-        }
-      } else {
-        err = "synth spec: unknown key '" + k + "'";
-        return false;
-      }
-    }
+    if (!ParseSynthSpec(rest, gp, &epoch, err)) return false;
     if (fromSec < epoch) epoch = fromSec - ((floorDiv(fromSec, 86400) + 3) % 7) * 86400;  // back to a Monday
     epoch = floorDiv(epoch, 86400) * 86400;
     gp.fromSec = epoch;

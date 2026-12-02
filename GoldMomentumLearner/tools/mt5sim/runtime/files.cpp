@@ -409,7 +409,10 @@ void FileFlush(int h) {
   MT5SIM_API_GUARD;
   OpenFile* f = handleOrErr(h);
   if (!f) return;
-  fdatasync(f->fd);
+  // writes go straight to the OS (pwrite, no user-space buffer), so after FileWrite* the data
+  // is already visible to every reader and survives a crash of the (simulated) terminal.
+  // Forcing it to the disk is only needed to survive a power loss and is slow -> optional.
+  if (g_T && g_T->cfg.fsyncOnFlush) fdatasync(f->fd);
 }
 bool FileIsEnding(int h) {
   MT5SIM_API_GUARD;

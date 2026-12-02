@@ -1,0 +1,5 @@
+# build output (build.sh) and default run/report directories
+build/
+mt5sim_runs/
+__pycache__/
+*.pyc

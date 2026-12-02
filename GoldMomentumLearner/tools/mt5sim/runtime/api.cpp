@@ -332,7 +332,9 @@ static datetime nowSec() {
 }
 datetime TimeCurrent() {
   Terminal& t = T();
-  if (t.cfg.tester && t.timerNowMsc) return (datetime)(t.timerNowMsc / 1000);
+  // tester: the simulated clock (tick time, timer time, test start in OnInit);
+  // live: time of the last quote received by the terminal (MT5 semantics)
+  if (t.cfg.tester) return nowSec();
   if (t.haveTick) return t.cur.time;
   return nowSec();
 }
