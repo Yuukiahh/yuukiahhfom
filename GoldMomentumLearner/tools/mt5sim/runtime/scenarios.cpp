@@ -1369,10 +1369,22 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
   // ---- D: as A, but a fill on this symbol (manual BUY) at the session open + 10 ms, and the EA comes
   //         back 1.2 s / 5 s / 30 s later, still in the first minute of the day: the fill does not
   //         mark the day start as missed (reference = equity at the first tick, as for a running EA)
+  // D4: as D (EA back 5 s after the open), but CopyTicks times out (hook copyTicksTimeout): the session
+  //     table must say that 01:00 is the first trading minute, so the fill at the open does not count
+  //     (an EA that skips the session check on a timeout fails). Only with a table whose sessions all
+  //     open at or after 01:00: with an earlier-opening table the fill counts (documented limitation)
   const int64_t limitD = s.S.endMsc() - 110 * DAY;  // leave time for cases B and C
-  const int64_t backs[] = {1200, 5000, 30000};
+  bool anySess = false, table0100 = true;
+  for (int d = 0; d < 7; d++)
+    for (const auto& se : t.cfg.sym.sessions[d]) {
+      anySess = true;
+      if (se.first < 3600 || se.second <= se.first) table0100 = false;
+    }
+  const int needD = (anySess && table0100) ? 4 : 3;
+  if (needD == 3) s.info("case D4 not run: the session table opens before 01:00");
+  const int64_t backs[] = {1200, 5000, 30000, 5000};
   int doneD = 0;
-  for (int attempt = 1; attempt <= 80 && doneD < 3 && t.nowMsc < limitD; attempt++) {
+  for (int attempt = 1; attempt <= 80 && doneD < needD && t.nowMsc < limitD; attempt++) {
     bool ok = s.runUntil(limitD, [&](Terminal& tt) {
       int x = tod(tt.nowMsc);
       if (x < 23 * 3600 + 50 * 60 || x >= 23 * 3600 + 55 * 60) return false;
@@ -1387,10 +1399,12 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
     const double estD = t.balance + t.credit;  // balance + credit at the day start (see case A)
     const int64_t openMsc = (day0 + 1) * 86400 * 1000 + 3600 * 1000LL;  // session open 01:00
     const int64_t back = backs[doneD];
+    const bool noTicks = (doneD == 3);
     // restart() measures the downtime from the clock after whileDown, which runs the broker alone up to
     // the fill time (an SL/TP on the session-open tick is booked first: deal history stays in time
     // order), so the EA is back at openMsc + back
     if (!s.S.restart(back - 10, false, [&] {
+          t.copyTicksTimeout = noTicks;
           while (t.idx < t.endIdx && s.S.store.at(t.idx).msc < openMsc + 10) t.step();
           if (t.nowMsc < openMsc + 10) t.nowMsc = openMsc + 10;
           Deal fd;
@@ -1409,9 +1423,12 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
           fd.balanceAfter = t.balance;
           t.dealIndex[fd.ticket] = t.deals.size();
           t.deals.push_back(fd);
-        }))
+        })) {
+      t.copyTicksTimeout = false;
       break;
+    }
     s.runUntil(s.S.endMsc(), [&](Terminal&) { return s.countEvents("NEW_DAY", r) > 0; }, MIN);
+    t.copyTicksTimeout = false;
     std::string eq, ref;
     int64_t evTs = 0;
     for (const Ev& e : s.events())
@@ -1433,13 +1450,18 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
       continue;
     }
     doneD++;
-    s.info("case D: own-symbol fill at the open, EA back at open + " + std::to_string(back) + " ms, first tick " +
-           fmtTime(evTs));
-    s.check(eq == ref, "case D (back +" + std::to_string(back) + " ms): NEW_DAY reference = equity at the first tick",
+    s.info("case D" + std::string(noTicks ? "4" : "") + ": own-symbol fill at the open, EA back at open + " +
+           std::to_string(back) + " ms, first tick " + fmtTime(evTs) + (noTicks ? ", CopyTicks timeout" : ""));
+    s.check(eq == ref,
+            std::string(noTicks ? "case D4 (CopyTicks timeout: the session table decides" : "case D (") + "back +" +
+                std::to_string(back) + " ms): NEW_DAY reference = equity at the first tick",
             "equity=" + eq + " reference=" + ref);
   }
-  s.check(doneD == 3, "case D observed 3 times (own-symbol fill at the session open, EA back in the first minute)",
-          std::to_string(doneD) + " of 3");
+  s.check(doneD == needD,
+          "case D observed " + std::to_string(needD) +
+              " times (own-symbol fill at the session open, EA back in the first minute" +
+              (needD == 4 ? "; D4 with CopyTicks timeout)" : ")"),
+          std::to_string(doneD) + " of " + std::to_string(needD));
   // ---- B: losing EA trade closed today, state lost, restart the same day (credit account)
   // ---- C: as B, but the terminal's local M1 history is still stale at the restart (newest bar from
   //         the previous day): the realized loss of the day must still count (finding PERS-4a-stale-m1)
@@ -1454,9 +1476,11 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
   //     for an EA that ignores the current minute.
   // C3: as C2, but the tick history is not available at the restart (scenario hook
   //     Terminal::copyTicksTimeout: CopyTicks returns no tick with ERR_HISTORY_TIMEOUT): the session table
-  //     decides that the current minute is not the first trading minute, so the loss still counts.
+  //     is already open before the current minute, so the loss still counts (the opposite outcome of the
+  //     session table is case D4).
   // B, C, C2 and C3 count an attempt only if the realized P/L of the day is a net loss of more than 1.05
-  // (otherwise the estimate equity - P/L is not above the equity + 1 and the EA correctly keeps the equity)
+  // (the checks assert reference > equity + 1; a smaller net loss L gives reference = equity + L, not
+  // clearly above the equity + 1 in the 2-decimal NEW_DAY values; with a net gain the EA keeps the equity)
   // and smaller than the credit (a loss >= credit puts even a balance-based estimate at or above the
   // equity, so it does not test that the loss counts although credit > loss).
   auto lossRestart = [&](const char* tag, bool staleM1, bool sameMin, bool noTicks) {

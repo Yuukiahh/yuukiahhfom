@@ -167,7 +167,9 @@ Alles auf geschlossenen Kerzen, ohne Blick in die Zukunft (Spezifikation §2):
   ersten **frischen** Tick (beim Terminalstart zeigt MT5 oft noch den alten Kurs) und wertet die
   Kerzen in zeitlicher Reihenfolge bis zur aktuellen aus; Signale, die in diese Nachholphase fallen,
   werden nur virtuell erfasst (keine Order). Unvollständige Tick-Historie (`ERR_HISTORY_TIMEOUT`)
-  wird erneut angefordert statt übersprungen.
+  wird bis zu 5-mal erneut angefordert; danach arbeitet der EA mit den gelieferten, möglicherweise
+  unvollständigen Ticks weiter. Liefert `CopyTicksRange` dauerhaft einen Fehler, wird das Zeitfenster
+  nach rund 30 Versuchen übersprungen. Beides meldet das Ereignis `REPLAY_TICKS_MISSING`.
 * Strategietester: eigener Ordner je Lauf (`GMLT\<RunTag>_<Nonce>\` in der Agent-Sandbox), nie
   Live-Daten; am Ende werden Bericht und Journale nach `Common\Files\GML_Reports\` kopiert.
 
@@ -209,7 +211,7 @@ Kontowährung, Timer, Neustarts mit Ausfallzeit und gezielte Fehlerinjektion.
 | Tester-Isolation | zwei Backtests in derselben Installation | eigener Ordner je Lauf, keine Live-Daten berührt, identische Ergebnisse |
 | Festes Ziel: TP-Korrektur abgelehnt | Fill mit Slippage, Broker lehnt die Korrektur ab | TP wird nachgeholt auf Fill + 3R |
 | Tageslimit nach Zustandsverlust | 1 Trade/Tag erlaubt, Zustand nach dem ersten Trade gelöscht | Zähler kommt aus der Broker-Historie, kein zweiter Trade |
-| Perioden-Referenz nach Neustart | Neustart in der Tagespause: mit offener Verlustposition und einem fremden EURUSD-Deal in der Pause; mit offener Verlustposition und einem Fill auf Gold zur Sitzungseröffnung, Rückkehr des EA 1–30 s später; mit Swap-Buchungsdeals auf Gold um 00:00. Der Fill zur Eröffnung wird auch mit Sitzungstabellen geprüft, die vor dem ersten echten Tick öffnen. Außerdem Bonus-Konto mit Verlust-Trade am selben Tag, danach Zustandsverlust und Neustart; dasselbe mit noch veralteter M1-Historie, auch mit erstem Tick in derselben Minute wie der Verlust und zusätzlich ohne abrufbare Tick-Historie | Referenz = Equity beim ersten Tick (fremder Deal, Eröffnungs-Fill und Buchungsdeals ändern nichts, keine Sperre); der realisierte Tagesverlust zählt nach Zustandsverlust weiter, trotz Bonus und auch bei veralteter Historie |
+| Perioden-Referenz nach Neustart | Neustart in der Tagespause: mit offener Verlustposition und einem fremden EURUSD-Deal in der Pause; mit offener Verlustposition und einem Fill auf Gold zur Sitzungseröffnung, Rückkehr des EA 1–30 s später (einmal zusätzlich ohne abrufbare Tick-Historie); mit Swap-Buchungsdeals auf Gold um 00:00. Der Fill zur Eröffnung wird auch mit Sitzungstabellen geprüft, die vor dem ersten echten Tick öffnen. Außerdem Bonus-Konto mit Verlust-Trade am selben Tag, danach Zustandsverlust und Neustart; dasselbe mit noch veralteter M1-Historie, auch mit erstem Tick in derselben Minute wie der Verlust und zusätzlich ohne abrufbare Tick-Historie | Referenz = Equity beim ersten Tick (fremder Deal, Eröffnungs-Fill und Buchungsdeals ändern nichts, keine Sperre); der realisierte Tagesverlust zählt nach Zustandsverlust weiter, trotz Bonus und auch bei veralteter Historie |
 
 **Unabhängige Prüfungen.** Der EA wurde in mehreren Runden adversariell geprüft: mehrere Prüfer mit
 getrennten Schwerpunkten (Strategie, Ausstieg, Persistenz, Neustart, Numerik, MQL5-Vertrag); jeder
@@ -291,8 +293,10 @@ bleibt die Basisstrategie Standard. Zusätzlich sagt der Bericht, ob die empfohl
   zeigen, dass Lernen, Prüfung und Auswertung richtig arbeiten, aber **nichts** darüber, ob die
   Strategie auf echtem Gold Geld verdient.
 * **Emulation ≠ MetaTrader.** Annahmen der Emulation (Ausführung zum Tickpreis, Kommissionsmodell,
-  Margin-Formel, verlorene `OnTick`-Aufrufe während langer Handler, kein Nachbilden von
-  `ERR_HISTORY_TIMEOUT`) stehen in `tools/mt5sim/README.md`. Die Binärdateien (Zustand, Modelle,
+  Margin-Formel) stehen in `tools/mt5sim/README.md`. Außerdem ruft die Emulation `OnTick` für jeden
+  Tick auf; MT5 verwirft dagegen Ticks, die eintreffen, während ein langer Handler läuft.
+  `ERR_HISTORY_TIMEOUT` wird nur für `CopyTicks` über einen Szenario-Hook nachgebildet, nicht für
+  `CopyTicksRange` und damit nicht für das Nachholen verpasster Ticks. Die Binärdateien (Zustand, Modelle,
   Datensatz) aus der Emulation sind nicht mit MT5 austauschbar (anderes Speicherlayout der Strukturen);
   der EA liest immer nur seine eigenen Dateien.
 * **Lineares Modell.** Die Ridge-Regression kann Wechselwirkungen („nur wenn eng **und** in der

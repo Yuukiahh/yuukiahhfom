@@ -405,9 +405,9 @@ closed, else write the row when it closes — keep a pending link) and the devia
   before the current tick, or before the current minute if this symbol has no tick in [period start,
   current minute) (first tick of the period via `CopyTicks(sym, arr, COPY_TICKS_INFO, period start, 1)`;
   a returned tick before the current minute decides even if the call timed out; only if that call
-  returns no tick, or times out without a tick before the current minute: if the symbol's trade
-  session opens in the current minute) - a fill on the session-open tick is already in the equity at
-  the first tick. The
+  returns no tick, or times out without a tick before the current minute: if the symbol's trade-session
+  table (broker settings; no sessions defined = always trading) has no trading time in [period start,
+  current minute)) - a fill on the session-open tick is already in the equity at the first tick. The
   first minute of the period never counts as missed; otherwise the spec value above (equity now).
 * `tradesToday` starts a new day at the own entries already in the broker history since the day
   start and never falls below them (restart-safe even if the state file is lost).
