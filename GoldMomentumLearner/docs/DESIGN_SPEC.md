@@ -403,9 +403,9 @@ closed, else write the row when it closes — keep a pending link) and the devia
   count. The start counts as missed if this symbol traded in the period before this tick: M1 bars
   before the current minute, or buy/sell deals on this symbol (not `DEAL_REASON_ROLLOVER/VMARGIN/SPLIT`)
   before the current tick, or before the current minute if this symbol has no tick in [period start,
-  current minute) (`CopyTicksRange` `COPY_TICKS_INFO`; only if that call fails or times out without
-  ticks: if the symbol's trade session opens in the current minute) - a fill on the session-open tick
-  is already in the equity at the first tick. The
+  current minute) (first tick of the period via `CopyTicks(sym, arr, COPY_TICKS_INFO, period start, 1)`;
+  only if that call returns no tick or times out: if the symbol's trade session opens in the current
+  minute) - a fill on the session-open tick is already in the equity at the first tick. The
   first minute of the period never counts as missed; otherwise the spec value above (equity now).
 * `tradesToday` starts a new day at the own entries already in the broker history since the day
   start and never falls below them (restart-safe even if the state file is lost).
@@ -683,7 +683,9 @@ Symbol: `SymbolInfoDouble(sym, SYMBOL_BID|SYMBOL_ASK|SYMBOL_POINT|SYMBOL_TRADE_T
 Series: `CopyRates(sym, tf, int start_pos, int count, MqlRates &arr[])`,
 `CopyRates(sym, tf, datetime start_time, int count, MqlRates &arr[])` (bars with open time
 `<= start_time`, newest `count`, oldest first in the array),
-`CopyTicksRange(sym, MqlTick &arr[], uint flags, ulong from_msc, ulong to_msc)`.
+`CopyTicksRange(sym, MqlTick &arr[], uint flags, ulong from_msc, ulong to_msc)`,
+`CopyTicks(sym, MqlTick &arr[], uint flags, ulong from_msc, uint count)` (from_msc > 0: the first
+`count` ticks at or after from_msc).
 Trade: `OrderSend(MqlTradeRequest&, MqlTradeResult&)`, `OrderCalcProfit(ENUM_ORDER_TYPE, sym, double vol,
 double open, double close, double &profit)`, `OrderCalcMargin(ENUM_ORDER_TYPE, sym, double vol,
 double price, double &margin)`, `PositionsTotal()`, `PositionGetTicket(int)`,

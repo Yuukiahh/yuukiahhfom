@@ -495,6 +495,14 @@ static void test_copyrates_by_time() {
   MqlArray<MqlTick> tk;
   CHECK(CopyTicksRange("XAUUSD.r", tk, COPY_TICKS_INFO, (ulong)ms("2021.01.05 10:04:59"), (ulong)0) == 4);
   CHECK(tk[0].time_msc == ms("2021.01.05 10:04:59"));
+  // CopyTicks: from > 0 -> the first `count` ticks at or after from; from == 0 -> the newest `count`
+  CHECK(CopyTicks("XAUUSD.r", tk, COPY_TICKS_INFO, (ulong)ms("2021.01.05 10:01:00"), 1) == 1);
+  CHECK(tk[0].time_msc == ms("2021.01.05 10:04:59"));
+  CHECK(CopyTicks("XAUUSD.r", tk, COPY_TICKS_INFO, (ulong)ms("2021.01.05 10:00:00"), 2) == 2);
+  CHECK(tk[0].time_msc == ms("2021.01.05 10:00:10") && tk[1].time_msc == ms("2021.01.05 10:04:59"));
+  CHECK(CopyTicks("XAUUSD.r", tk, COPY_TICKS_INFO, (ulong)0, 2) == 2);
+  CHECK(tk[0].time_msc == ms("2021.01.05 10:07:00") && tk[1].time_msc == ms("2021.01.05 10:12:00"));
+  CHECK(CopyTicks("XAUUSD.r", tk, COPY_TICKS_INFO, (ulong)ms("2021.01.05 10:12:00") + 1, 1) == 0);
 }
 
 // scenario hook staleM1BeforeSec: M1 series end before the cut (stale local history after a terminal

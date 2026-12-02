@@ -677,18 +677,9 @@ int CopyRates_range(const string& sym, ENUM_TIMEFRAMES tf, datetime start_time, 
   return writeRates(b, (size_t)(lo - b.begin()), (size_t)(hi - lo), out);
 }
 
-int CopyTicksRange_impl(const string& sym, ArrRef<MqlTick> out, uint flags, ulong from_msc, ulong to_msc) {
-  MT5SIM_API_GUARD;
-  if (!symOk(sym)) return -1;
-  Terminal& t = T();
-  size_t n = 0, lo = 0;
-  if (flags != COPY_TICKS_TRADE) {
-    int64_t to = to_msc == 0 ? INT64_MAX : (int64_t)to_msc;
-    lo = t.store.lowerBound((int64_t)from_msc);
-    size_t hi = to == INT64_MAX ? t.store.size() : t.store.upperBound(to);
-    if (hi > t.idx) hi = t.idx;  // never deliver ticks that have not happened yet
-    n = hi > lo ? hi - lo : 0;
-  }
+// copies the ticks [lo, hi) of the tick store (MqlTick, flags from the bid/ask changes)
+static int writeTicks(Terminal& t, size_t lo, size_t hi, ArrRef<MqlTick>& out) {
+  size_t n = hi > lo ? hi - lo : 0;
   if (out.dynamic())
     out.dyn_->resize((int)n, 0);
   else if ((size_t)out.size() < n)
@@ -715,6 +706,41 @@ int CopyTicksRange_impl(const string& sym, ArrRef<MqlTick> out, uint flags, ulon
     pa = a;
   }
   return (int)n;
+}
+
+int CopyTicksRange_impl(const string& sym, ArrRef<MqlTick> out, uint flags, ulong from_msc, ulong to_msc) {
+  MT5SIM_API_GUARD;
+  if (!symOk(sym)) return -1;
+  Terminal& t = T();
+  size_t lo = 0, hi = 0;
+  if (flags != COPY_TICKS_TRADE) {
+    int64_t to = to_msc == 0 ? INT64_MAX : (int64_t)to_msc;
+    lo = t.store.lowerBound((int64_t)from_msc);
+    hi = to == INT64_MAX ? t.store.size() : t.store.upperBound(to);
+    if (hi > t.idx) hi = t.idx;  // never deliver ticks that have not happened yet
+  }
+  return writeTicks(t, lo, hi, out);
+}
+
+// MT5: from_msc > 0 -> the first `count` ticks at or after from_msc; from_msc == 0 -> the newest `count`
+// ticks; count == 0 -> up to 2000 ticks
+int CopyTicks_impl(const string& sym, ArrRef<MqlTick> out, uint flags, ulong from_msc, uint count) {
+  MT5SIM_API_GUARD;
+  if (!symOk(sym)) return -1;
+  Terminal& t = T();
+  size_t lo = 0, hi = 0;
+  if (flags != COPY_TICKS_TRADE) {
+    const size_t cnt = count == 0 ? 2000 : (size_t)count;
+    const size_t end = std::min(t.idx, t.store.size());  // never deliver ticks that have not happened yet
+    if (from_msc > 0) {
+      lo = std::min(t.store.lowerBound((int64_t)from_msc), end);
+      hi = std::min(end, lo + cnt);
+    } else {
+      hi = end;
+      lo = hi > cnt ? hi - cnt : 0;
+    }
+  }
+  return writeTicks(t, lo, hi, out);
 }
 
 // ---- trading

@@ -1102,6 +1102,13 @@ int CopyTicksRange(const string& symbol_name, A& ticks_array, uint flags = COPY_
   static_assert(std::is_same<arr_elem_t<A>, MqlTick>::value, "CopyTicksRange: array must be MqlTick[]");
   return CopyTicksRange_impl(symbol_name, to_ref(ticks_array), flags, from_msc, to_msc);
 }
+int CopyTicks_impl(const string& sym, ArrRef<MqlTick> out, uint flags, ulong from_msc, uint count);
+template <class A, enable_if_array_t<A> = 0>
+int CopyTicks(const string& symbol_name, A& ticks_array, uint flags = COPY_TICKS_ALL, ulong from_msc = 0,
+              uint count = 0) {
+  static_assert(std::is_same<arr_elem_t<A>, MqlTick>::value, "CopyTicks: array must be MqlTick[]");
+  return CopyTicks_impl(symbol_name, to_ref(ticks_array), flags, from_msc, count);
+}
 
 // ---- trading
 bool OrderSend(const MqlTradeRequest& request, MqlTradeResult& result);
