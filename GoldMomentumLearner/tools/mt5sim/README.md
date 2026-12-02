@@ -102,7 +102,13 @@ Other commands: `gen-ticks` (`--world/--seed` or `--ticks synth:...`, `--from --
     signals in liquid hours with rangeW <= 2 ATR average +0.17 R, all others -0.3 ... -0.5 R.
   * Keys: `seed, start_price, low, high, vol, spread, jumps, weekend_gap, rate, edge_strength,
     edge_cont_atr, edge_rev_atr, edge_tight_atr, edge_very_tight_atr, edge_liquid_from,
-    edge_liquid_to, edge_min_minutes, edge_max_minutes, epoch`.
+    edge_liquid_to, edge_min_minutes, edge_max_minutes, edge_mode, edge_base, edge_tod_amp,
+    edge_tod_peak, edge_range_slope, edge_range_ref, epoch`.
+  * `edge_mode=smooth` (default `step` = the rule above): every tight-range breakout starts a drift of
+    `dir * strength * (edge_base + edge_tod_amp*cos(2pi*(hour-edge_tod_peak)/24)
+    + edge_range_slope*(edge_range_ref - range/ATR)) * ATR` (defaults -0.2, 1.0, 12.5, 0.8, 1.6), i.e. an
+    effect that is linear in features a linear learner sees (positive control for the learning pipeline;
+    the step world is an AND interaction that a linear model can only approximate).
 
 ### Fault injection (`--fault kind:key=val,...`, repeatable)
 Kinds: `sltp_reject` (TRADE_ACTION_SLTP returns `retcodes`, default 10016; `apply=1` applies the

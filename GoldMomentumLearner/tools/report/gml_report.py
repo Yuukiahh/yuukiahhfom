@@ -76,6 +76,11 @@ CRIT_DD_TOL_R = 2.0           # (c) max DD in R <= BASELINE + 2R
 CRIT_STRESS_EXTRA = 0.10      # (d) advantage (a) must persist at +0.10 extra cost per trade
 BOOT_N = 10000                # bootstrap resamples of signals
 BOOT_SEED = 5260517           # fixed seed (= default magic number of the EA)
+# (e) selectivity vs. a random filter with the same acceptance count. Added 2026-12-02 after the
+# synthetic calibration (null worlds: a model that mostly abstains from a cost-losing base strategy
+# passed (a)-(d) without any real selection skill), BEFORE any evaluation on real data.
+CRIT_SEL_N = 2000             # random filters (each takes exactly as many signals as the variant)
+CRIT_SEL_ALPHA = 0.05         # share of random filters with R/signal >= variant must be <= alpha
 FLOAT_EPS = 1e-9              # tolerance for >= / <= threshold comparisons
 
 CROSSCHECK_TOL = 1e-6         # summary.txt vs recomputation
@@ -446,6 +451,39 @@ def paired_bootstrap_ci(diff: Sequence[float], n_boot: int = BOOT_N, seed: int =
                            n_boot, seed, level)
 
 
+def random_filter_test(obs: pd.DataFrame, take: np.ndarray, params: SimParams, n_rand: int = CRIT_SEL_N,
+                       seed: int = BOOT_SEED) -> Dict[str, Any]:
+    """Selectivity test (criterion e): compare the variant's R/signal with ``n_rand`` random filters
+    that take exactly as many of the same signals (uniformly without replacement), each run through
+    the identical portfolio simulation (positions, daily cap, locks). ``p`` = share of random filters
+    with R/signal >= the variant's. A variant that takes no signal or every signal has no selection
+    to test (p = NaN -> criterion fails). Deterministic: rng = Generator(PCG64(seed)),
+    ``rng.choice(n, m, replace=False)`` per filter."""
+    tk = np.asarray(take).astype(np.int64)
+    n = int(tk.size)
+    m = int(tk.sum())
+    out: Dict[str, Any] = {"n": n, "n_take": m, "n_rand": int(n_rand), "seed": int(seed),
+                           "rps_var": float("nan"), "rand_mean": float("nan"), "rand_q95": float("nan"),
+                           "p": float("nan"), "applicable": False}
+    if n == 0:
+        return out
+    out["rps_var"] = simulate(obs, tk, params).rps
+    if m == 0 or m == n or n_rand <= 0:
+        return out
+    rng = np.random.Generator(np.random.PCG64(seed))
+    vals = np.empty(n_rand)
+    t = np.zeros(n, dtype=np.int64)
+    for k in range(n_rand):
+        t[:] = 0
+        t[rng.choice(n, m, replace=False)] = 1
+        vals[k] = simulate(obs, t, params).rps
+    out["rand_mean"] = float(vals.mean())
+    out["rand_q95"] = float(np.quantile(vals, 0.95))
+    out["p"] = float(np.mean(vals >= out["rps_var"] - FLOAT_EPS))
+    out["applicable"] = True
+    return out
+
+
 @dataclass
 class CriteriaResult:
     variant: str
@@ -454,14 +492,16 @@ class CriteriaResult:
     dd_var: float
     dd_base: float
     delta_rps_cost: float
+    sel_p: float
     a_improve: bool
     b_ci: bool
     c_dd: bool
     d_cost: bool
+    e_select: bool
 
     @property
     def passed(self) -> bool:
-        return bool(self.a_improve and self.b_ci and self.c_dd and self.d_cost)
+        return bool(self.a_improve and self.b_ci and self.c_dd and self.d_cost and self.e_select)
 
     def as_dict(self) -> Dict[str, Any]:
         d = dict(self.__dict__)
@@ -470,8 +510,8 @@ class CriteriaResult:
 
 
 def check_criteria(variant: str, rps_var: float, rps_base: float, ci_low: float, dd_var: float,
-                   dd_base: float, rps_var_cost: float, rps_base_cost: float) -> CriteriaResult:
-    """Pre-registered criteria (a)-(d) for one learning variant vs BASELINE (same signals)."""
+                   dd_base: float, rps_var_cost: float, rps_base_cost: float, sel_p: float) -> CriteriaResult:
+    """Pre-registered criteria (a)-(e) for one learning variant vs BASELINE (same signals)."""
     def ok(x: float) -> bool:
         return _finite(x)
     delta = rps_var - rps_base if ok(rps_var) and ok(rps_base) else float("nan")
@@ -480,7 +520,20 @@ def check_criteria(variant: str, rps_var: float, rps_base: float, ci_low: float,
     b = ok(ci_low) and ci_low > 0.0
     c = ok(dd_var) and ok(dd_base) and dd_var <= dd_base + CRIT_DD_TOL_R + FLOAT_EPS
     d = ok(delta_c) and delta_c >= CRIT_MIN_IMPROVE_R - FLOAT_EPS
-    return CriteriaResult(variant, delta, ci_low, dd_var, dd_base, delta_c, bool(a), bool(b), bool(c), bool(d))
+    e = ok(sel_p) and sel_p <= CRIT_SEL_ALPHA + FLOAT_EPS
+    return CriteriaResult(variant, delta, ci_low, dd_var, dd_base, delta_c, sel_p, bool(a), bool(b), bool(c),
+                          bool(d), bool(e))
+
+
+def trading_recommendation(passing: Sequence[str], rps: Dict[str, float], rps_cost: Dict[str, float]) -> Dict[str, Any]:
+    """Absolute statement (separate from the learning verdict): the default variant is the first passing
+    learning variant (ADAPTIVE before FROZEN), else BASELINE. It counts as profitable in the holdout only
+    if its R/signal is > 0 with the costs of the run AND with +CRIT_STRESS_EXTRA extra cost per trade."""
+    default = passing[0] if passing else "BASELINE"
+    r0 = rps.get(default, float("nan"))
+    r1 = rps_cost.get(default, float("nan"))
+    prof = _finite(r0) and _finite(r1) and r0 > 0.0 and r1 > 0.0
+    return {"default_variant": default, "rps": r0, "rps_cost": r1, "profitable": bool(prof)}
 
 
 def exit_mode_verdict(results: Dict[str, CriteriaResult]) -> Tuple[bool, List[str]]:
@@ -1456,18 +1509,28 @@ def analyze_group(g: Group, holdout_override: Optional[int], deposit_override: O
     boot: Dict[str, Any] = {}
     crit: Dict[str, CriteriaResult] = {}
     lbl_cost = cost_label(CRIT_STRESS_EXTRA)
+    sel: Dict[str, Any] = {}
     for v in LEARNING_VARIANTS:
         diff = per_sig[v] - per_sig["BASELINE"]
         b = paired_bootstrap_ci(diff)
         boot[v] = b.as_dict()
+        if v == "FROZEN" and n and np.array_equal(takes["FROZEN"], takes["ADAPTIVE"]) and "ADAPTIVE" in sel:
+            sel[v] = dict(sel["ADAPTIVE"])
+        else:
+            sel[v] = random_filter_test(ho, takes[v], p)
         crit[v] = check_criteria(v, variants[v]["rps"], variants["BASELINE"]["rps"], b.ci_low,
                                  variants[v]["max_dd_r"], variants["BASELINE"]["max_dd_r"],
-                                 sims_cost[v][lbl_cost].rps, sims_cost["BASELINE"][lbl_cost].rps)
+                                 sims_cost[v][lbl_cost].rps, sims_cost["BASELINE"][lbl_cost].rps,
+                                 sel[v]["p"])
     robust, passing = exit_mode_verdict(crit)
     res["bootstrap"] = boot
+    res["selectivity"] = sel
     res["criteria"] = {v: c.as_dict() for v, c in crit.items()}
     res["robust_advantage"] = bool(robust and n > 0)
     res["passing_variants"] = passing if n > 0 else []
+    res["recommendation"] = trading_recommendation(res["passing_variants"],
+                                                   {v: variants[v]["rps"] for v in VARIANTS},
+                                                   {v: sims_cost[v][lbl_cost].rps for v in VARIANTS})
     # models
     res["models"] = model_stats(ref.models, holdout)
     for r in g.runs:
@@ -1541,7 +1604,8 @@ def analyze(run_paths: Sequence[str], holdout_override: Optional[int] = None,
         "tool": "gml_report.py", "version": TOOL_VERSION,
         "created": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "criteria": {"min_improve_r": CRIT_MIN_IMPROVE_R, "ci_level": CRIT_CI_LEVEL, "dd_tol_r": CRIT_DD_TOL_R,
-                     "stress_extra_price": CRIT_STRESS_EXTRA, "bootstrap_n": BOOT_N, "bootstrap_seed": BOOT_SEED},
+                     "stress_extra_price": CRIT_STRESS_EXTRA, "bootstrap_n": BOOT_N, "bootstrap_seed": BOOT_SEED,
+                     "selectivity_n": CRIT_SEL_N, "selectivity_alpha": CRIT_SEL_ALPHA},
         "holdout_override": holdout_override,
         "runs": [], "groups": [], "verdicts": {}, "warnings": warnings,
     }
@@ -1562,7 +1626,8 @@ def analyze(run_paths: Sequence[str], holdout_override: Optional[int] = None,
         gr = g.result
         out["verdicts"][g.exit_mode] = {"robust_advantage": gr["robust_advantage"],
                                         "passing_variants": gr["passing_variants"], "group": gr["label"],
-                                        "n_holdout_signals": gr["n_holdout_signals"]}
+                                        "n_holdout_signals": gr["n_holdout_signals"],
+                                        "recommendation": gr["recommendation"]}
     out["any_robust_advantage"] = any(v["robust_advantage"] for v in out["verdicts"].values())
     out["crosscheck_real_discrepancies"] = sum(cc.get("real", 0) for g in out["groups"] for cc in g["crosscheck"])
     out["crosscheck_flagged"] = sum(cc.get("flagged", 0) for g in out["groups"] for cc in g["crosscheck"])
@@ -1612,7 +1677,7 @@ def _criteria_text() -> List[str]:
     return [
         "Lernen hat für einen Exit-Modus **nur dann** einen robusten Vorteil, wenn für ADAPTIV "
         "(oder EINGEFROREN) gegenüber BASIS auf denselben Basissignalen des Abschlusstests "
-        "**alle vier** Bedingungen gelten:",
+        "**alle fünf** Bedingungen gelten:",
         "",
         "* **(a)** R je Basissignal (Variante) - R je Basissignal (BASIS) >= **+%.2f R**;" % CRIT_MIN_IMPROVE_R,
         "* **(b)** gepaarter Bootstrap (%d Ziehungen der Signale mit Zurücklegen, fester Seed %d): "
@@ -1620,13 +1685,25 @@ def _criteria_text() -> List[str]:
         % (BOOT_N, BOOT_SEED, int(round(CRIT_CI_LEVEL * 100))),
         "* **(c)** maximaler Drawdown in R (Variante) <= maximaler Drawdown in R (BASIS) **+ %.0f R**;" % CRIT_DD_TOL_R,
         "* **(d)** der Vorteil bleibt bei **+%.2f Preis-Zusatzkosten je Trade** bestehen "
-        "(Differenz nach (a) auch dann >= +%.2f R je Signal)." % (CRIT_STRESS_EXTRA, CRIT_MIN_IMPROVE_R),
+        "(Differenz nach (a) auch dann >= +%.2f R je Signal);" % (CRIT_STRESS_EXTRA, CRIT_MIN_IMPROVE_R),
+        "* **(e)** echte Auswahl statt bloßem Weglassen: die Variante schlägt %d Zufallsfilter, die jeweils "
+        "**genauso viele** Basissignale zufällig nehmen (gleiche Portfolio-Simulation, fester Seed %d): "
+        "Anteil der Zufallsfilter mit R/Signal >= Variante **<= %.2f**. Nimmt die Variante kein oder jedes "
+        "Signal, gilt (e) als nicht erfüllt." % (CRIT_SEL_N, BOOT_SEED, CRIT_SEL_ALPHA),
+        "",
+        "Kriterium (e) wurde nach der Kalibrierung auf synthetischen Daten ohne Vorhersagbarkeit ergänzt "
+        "(dort bestand ein Modell (a)-(d), nur weil es eine durch Kosten verlierende Basisstrategie "
+        "überwiegend ausließ) - vor jeder Auswertung echter Kursdaten.",
         "",
         "Andernfalls gilt: **kein robuster Vorteil des Lernens - die Basisstrategie bleibt die "
         "Standardeinstellung.** Grundlage ist je Exit-Modus das Hauptszenario (niedrigste Kosten); "
         "Kostenstress-Szenarien werden zusätzlich ausgewiesen, ändern das Urteil aber nicht. "
         "Die Kriterien sind im Werkzeug fest verankert (keine Kommandozeilenoption) und werden hier "
         "**vor** den Ergebnissen genannt.",
+        "",
+        "Unabhängig vom Lernurteil weist der Bericht aus, ob die jeweilige Standardvariante im Abschlusstest "
+        "überhaupt profitabel ist (R/Signal > 0, auch bei +%.2f Zusatzkosten). Ist sie es nicht, ist der "
+        "Abschlusstest kein Beleg für einen Echtgeld-Einsatz." % CRIT_STRESS_EXTRA,
         "",
         "Alle Varianten werden mit derselben Portfolio-Simulation (DESIGN_SPEC §7.5) bewertet: max. eine "
         "Position, max. Trades je Tag, Tages-/Wochensperre in R aus Risiko-%, ausgelassene oder blockierte "
@@ -1660,7 +1737,7 @@ def build_markdown(rep: Dict[str, Any]) -> str:
             L.append("**%s: nicht bewertbar (keine Basissignale im Abschlusstest) - die Basisstrategie bleibt "
                      "Standard.**" % EXIT_DE.get(ex, ex))
         elif v["robust_advantage"]:
-            L.append("**%s: robuster Vorteil des Lernens nachgewiesen für %s (alle vier Kriterien erfüllt).**"
+            L.append("**%s: robuster Vorteil des Lernens nachgewiesen für %s (alle fünf Kriterien erfüllt).**"
                      % (EXIT_DE.get(ex, ex), " und ".join(VARIANT_DE[x] for x in v["passing_variants"])))
         else:
             L.append("**%s: kein robuster Vorteil des Lernens gefunden - die Basisstrategie bleibt Standard.**"
@@ -1678,9 +1755,25 @@ def build_markdown(rep: Dict[str, Any]) -> str:
                     ["%s (%s)" % (_f(cr[x]["dd_var"]), _yes(cr[x]["c_dd"])) for x in LEARNING_VARIANTS])
         rows.append(["(d) Differenz R/Signal bei +%.2f Kosten" % CRIT_STRESS_EXTRA, ">= +%.2f" % CRIT_MIN_IMPROVE_R] +
                     ["%s (%s)" % (_f(cr[x]["delta_rps_cost"], "%+.4f"), _yes(cr[x]["d_cost"])) for x in LEARNING_VARIANTS])
+        sl = g["selectivity"]
+        rows.append(["(e) Zufallsfilter gleicher Größe (%d)" % CRIT_SEL_N, "Anteil >= Variante <= %.2f" % CRIT_SEL_ALPHA] +
+                    [("%s; Zufall Mittel %s (%s)" % (_f(sl[x]["p"], "%.3f"), _f(sl[x]["rand_mean"], "%+.4f"),
+                                                    _yes(cr[x]["e_select"]))) if sl[x]["applicable"]
+                     else "nimmt %d/%d (NEIN)" % (sl[x]["n_take"], sl[x]["n"]) for x in LEARNING_VARIANTS])
         rows.append(["**Alle Kriterien erfüllt**", ""] + [("**ja**" if cr[x]["passed"] else "nein") for x in LEARNING_VARIANTS])
         L.extend(md_table(["Kriterium (%d Basissignale)" % g["n_holdout_signals"], "Schwelle", "ADAPTIV", "EINGEFROREN"],
                           rows, "llrr"))
+        L.append("")
+        rc = g["recommendation"]
+        if rc["profitable"]:
+            L.append("Absolut: Standardvariante %s ist im Abschlusstest profitabel (R/Signal %s, bei +%.2f Kosten %s)."
+                     % (VARIANT_DE[rc["default_variant"]], _f(rc["rps"], "%+.4f"), CRIT_STRESS_EXTRA,
+                        _f(rc["rps_cost"], "%+.4f")))
+        else:
+            L.append("**Absolut: Auch die Standardvariante %s ist im Abschlusstest NICHT profitabel (R/Signal %s, bei "
+                     "+%.2f Kosten %s) - kein Beleg für einen Echtgeld-Einsatz.**"
+                     % (VARIANT_DE[rc["default_variant"]], _f(rc["rps"], "%+.4f"), CRIT_STRESS_EXTRA,
+                        _f(rc["rps_cost"], "%+.4f")))
         L.append("")
     if rep["verdicts"]:
         if rep["any_robust_advantage"]:
@@ -2068,7 +2161,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for ex, v in sorted(rep["verdicts"].items(), key=lambda kv: EXIT_ORDER.get(kv[0], 9)):
         state = ("ROBUSTER VORTEIL: " + ",".join(v["passing_variants"])) if v["robust_advantage"] \
             else "kein robuster Vorteil -> Basisstrategie bleibt Standard"
-        print("%s: %s (%d Basissignale)" % (ex, state, v["n_holdout_signals"]))
+        rc = v["recommendation"]
+        print("%s: %s (%d Basissignale); Standardvariante %s R/Signal %+.4f -> %s" % (
+            ex, state, v["n_holdout_signals"], rc["default_variant"], rc["rps"] if _finite(rc["rps"]) else float("nan"),
+            "profitabel" if rc["profitable"] else "NICHT profitabel"))
     print("Bericht: %s%s" % (args.out, (" | JSON: " + args.json_out) if args.json_out else ""))
     if rep["crosscheck_flagged"]:
         print("Abgleich summary.txt: %d markiert, %d echte Abweichung(en)" % (rep["crosscheck_flagged"],

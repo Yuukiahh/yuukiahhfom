@@ -343,7 +343,14 @@ std::string GenParams::describe() const {
            jumpsPerDay, weekendGapSd, tickRateScale, edgeStrength, edgeContAtr, edgeRevAtr, edgeTightAtr,
            edgeVeryTightAtr, edgeLiquidFrom, edgeLiquidTo, edgeMinMinutes, edgeMaxMinutes, sessionStartMin,
            sessionEndMin);
-  return buf;
+  std::string s = buf;
+  if (edgeMode != 0) {
+    char b2[256];
+    snprintf(b2, sizeof b2, " mode=%d base=%.3f todamp=%.3f todpeak=%.2f rslope=%.3f rref=%.3f", edgeMode, edgeBase,
+             edgeTodAmp, edgeTodPeak, edgeRangeSlope, edgeRangeRef);
+    s += b2;
+  }
+  return s;
 }
 std::string GenParams::cacheKey() const {
   char buf[64];
@@ -472,7 +479,16 @@ bool GenerateSyntheticTicks(const GenParams& p, const std::string& outPath, GenS
               bool liquid = hour >= p.edgeLiquidFrom && hour < p.edgeLiquidTo;
               bool veryTight = rangeW <= p.edgeVeryTightAtr * atr;
               double total;
-              if (liquid && veryTight) {
+              if (p.edgeMode == 1) {
+                double hf = (double)sod / 3600.0;
+                double d = p.edgeBase + p.edgeTodAmp * std::cos(2.0 * M_PI * (hf - p.edgeTodPeak) / 24.0) +
+                           p.edgeRangeSlope * (p.edgeRangeRef - rangeW / atr);
+                total = dir * d * atr * p.edgeStrength;
+                if (d > 0)
+                  st.contEvents++;
+                else
+                  st.revEvents++;
+              } else if (liquid && veryTight) {
                 total = dir * p.edgeContAtr * atr * p.edgeStrength;
                 st.contEvents++;
               } else {
@@ -806,6 +822,25 @@ bool ParseSynthSpec(const std::string& rest, GenParams& gp, int64_t* epochOut, s
       gp.edgeLiquidFrom = atoi(v.c_str());
     else if (k == "edge_liquid_to")
       gp.edgeLiquidTo = atoi(v.c_str());
+    else if (k == "edge_mode") {
+      if (v == "step" || v == "0")
+        gp.edgeMode = 0;
+      else if (v == "smooth" || v == "1")
+        gp.edgeMode = 1;
+      else {
+        err = "synth spec: edge_mode must be step or smooth";
+        return false;
+      }
+    } else if (k == "edge_base")
+      gp.edgeBase = atof(v.c_str());
+    else if (k == "edge_tod_amp")
+      gp.edgeTodAmp = atof(v.c_str());
+    else if (k == "edge_tod_peak")
+      gp.edgeTodPeak = atof(v.c_str());
+    else if (k == "edge_range_slope")
+      gp.edgeRangeSlope = atof(v.c_str());
+    else if (k == "edge_range_ref")
+      gp.edgeRangeRef = atof(v.c_str());
     else if (k == "edge_min_minutes")
       gp.edgeMinMinutes = atoi(v.c_str());
     else if (k == "edge_max_minutes")

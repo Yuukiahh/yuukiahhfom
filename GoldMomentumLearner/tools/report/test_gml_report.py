@@ -20,6 +20,7 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 import numpy as np
+import pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -392,14 +393,14 @@ class CriteriaTests(unittest.TestCase):
 
     def base_args(self, **kw):
         a = dict(variant="ADAPTIVE", rps_var=0.10, rps_base=0.05, ci_low=0.01, dd_var=6.0, dd_base=5.0,
-                 rps_var_cost=0.07, rps_base_cost=0.03)
+                 rps_var_cost=0.07, rps_base_cost=0.03, sel_p=0.01)
         a.update(kw)
         return a
 
     def test_all_pass(self):
         c = gr.check_criteria(**self.base_args())
         self.assertTrue(c.passed)
-        self.assertTrue(c.a_improve and c.b_ci and c.c_dd and c.d_cost)
+        self.assertTrue(c.a_improve and c.b_ci and c.c_dd and c.d_cost and c.e_select)
 
     def test_each_criterion_fails_alone(self):
         c = gr.check_criteria(**self.base_args(rps_var=0.069))
@@ -415,6 +416,12 @@ class CriteriaTests(unittest.TestCase):
         c = gr.check_criteria(**self.base_args(rps_var_cost=0.049))
         self.assertFalse(c.d_cost)
         self.assertFalse(c.passed)
+        c = gr.check_criteria(**self.base_args(sel_p=0.051))
+        self.assertFalse(c.e_select)
+        self.assertTrue(c.a_improve and c.b_ci and c.c_dd and c.d_cost)
+        self.assertFalse(c.passed)
+        self.assertTrue(gr.check_criteria(**self.base_args(sel_p=0.05)).e_select)
+        self.assertFalse(gr.check_criteria(**self.base_args(sel_p=float("nan"))).e_select)
 
     def test_boundaries(self):
         # exactly +0.02 (with binary float noise: 0.12-0.10 = 0.01999999...) passes, DD exactly base+2 passes
@@ -449,6 +456,8 @@ class CriteriaTests(unittest.TestCase):
         self.assertEqual(gr.CRIT_CI_LEVEL, 0.90)
         self.assertEqual(gr.CRIT_DD_TOL_R, 2.0)
         self.assertEqual(gr.CRIT_STRESS_EXTRA, 0.10)
+        self.assertEqual(gr.CRIT_SEL_N, 2000)
+        self.assertEqual(gr.CRIT_SEL_ALPHA, 0.05)
         self.assertEqual(gr.BOOT_N, 10000)
 
 
@@ -585,6 +594,79 @@ def scenario_obs():
                           frozen_take=1 if rng.random() < 0.7 else 0, frozen_ver=2, frozen_pred=0.05,
                           direction=rng.choice([1, -1])))
     return obs
+
+
+class SelectivityTests(unittest.TestCase):
+    """Criterion (e): variant vs. random filters of the same size, through the same portfolio sim."""
+
+    def make(self, n=300, seed=3):
+        rng = np.random.default_rng(seed)
+        entry = np.arange(n, dtype=np.int64) * 3_600_000 + 1_700_000_000_000   # one signal per hour
+        exitm = entry + 600_000                                               # closes before the next one
+        r = rng.normal(-0.1, 1.0, n)
+        df = pd.DataFrame({"entry_msc": entry, "exit_msc": exitm, "net_r": r, "mae_r": np.minimum(r, 0.0) - 0.1})
+        params = gr.SimParams(risk_percent=0.25, max_trades_per_day=99, max_daily_loss_pct=99.0,
+                              max_weekly_loss_pct=99.0)
+        return df, r, params
+
+    def test_perfect_selector_passes(self):
+        df, r, p = self.make()
+        take = (r > 0.5).astype(np.int64)
+        res = gr.random_filter_test(df, take, p, n_rand=300)
+        self.assertTrue(res["applicable"])
+        self.assertEqual(res["n_take"], int(take.sum()))
+        self.assertLessEqual(res["p"], 0.01)
+        self.assertGreater(res["rps_var"], res["rand_q95"])
+
+    def test_random_selector_fails(self):
+        df, r, p = self.make()
+        take = np.zeros(len(r), dtype=np.int64)
+        take[::3] = 1                                   # unrelated to the outcome
+        res = gr.random_filter_test(df, take, p, n_rand=400)
+        self.assertGreater(res["p"], 0.05)
+
+    def test_abstention_artifact_fails_e_but_passes_a(self):
+        # base strategy loses (mean -0.1R); filters taking 10% of the signals at random "improve"
+        # R/signal by abstention. (a) is met for most of them, (e) only by chance (~5%).
+        df, r, p = self.make(n=400, seed=11)
+        base = gr.simulate(df, np.ones(len(r), dtype=np.int64), p).rps
+        rng = np.random.default_rng(99)
+        a_met = e_met = 0
+        for _ in range(20):
+            take = np.zeros(len(r), dtype=np.int64)
+            take[rng.choice(len(r), 40, replace=False)] = 1
+            var = gr.simulate(df, take, p).rps
+            a_met += int(var - base >= gr.CRIT_MIN_IMPROVE_R)
+            e_met += int(gr.random_filter_test(df, take, p, n_rand=200)["p"] <= gr.CRIT_SEL_ALPHA)
+        self.assertGreaterEqual(a_met, 12)
+        self.assertLessEqual(e_met, 3)
+
+    def test_take_all_or_none_not_applicable(self):
+        df, r, p = self.make(n=50)
+        for take in (np.ones(50, dtype=np.int64), np.zeros(50, dtype=np.int64)):
+            res = gr.random_filter_test(df, take, p, n_rand=10)
+            self.assertFalse(res["applicable"])
+            self.assertTrue(np.isnan(res["p"]))
+
+    def test_deterministic(self):
+        df, r, p = self.make(n=120)
+        take = (r > 0).astype(np.int64)
+        a = gr.random_filter_test(df, take, p, n_rand=50)
+        b = gr.random_filter_test(df, take, p, n_rand=50)
+        self.assertEqual(a["p"], b["p"])
+        self.assertEqual(a["rand_mean"], b["rand_mean"])
+
+    def test_trading_recommendation(self):
+        rps = {"BASELINE": -0.1, "ADAPTIVE": 0.05, "FROZEN": 0.02}
+        rc = {"BASELINE": -0.12, "ADAPTIVE": 0.03, "FROZEN": -0.01}
+        r = gr.trading_recommendation([], rps, rc)
+        self.assertEqual(r["default_variant"], "BASELINE")
+        self.assertFalse(r["profitable"])
+        r = gr.trading_recommendation(["ADAPTIVE", "FROZEN"], rps, rc)
+        self.assertEqual(r["default_variant"], "ADAPTIVE")
+        self.assertTrue(r["profitable"])
+        r = gr.trading_recommendation(["FROZEN"], rps, rc)
+        self.assertFalse(r["profitable"])                        # negative with +0.10 cost
 
 
 class ParsingTests(unittest.TestCase):

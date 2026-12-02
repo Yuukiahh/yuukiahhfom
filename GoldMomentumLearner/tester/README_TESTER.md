@@ -207,7 +207,7 @@ Szenarien (je Exit-Modus ein Hauptszenario und ggf. ein Kostenstress-Szenario) u
 
 Die Kriterien stehen im Bericht **vor** allen Zahlen und sind im Werkzeug fest verankert. Lernen hat für
 einen Exit-Modus nur dann einen **robusten Vorteil**, wenn für ADAPTIV (oder EINGEFROREN) gegenüber BASIS
-auf denselben Basissignalen des Abschlusstests alle vier Bedingungen erfüllt sind:
+auf denselben Basissignalen des Abschlusstests alle fünf Bedingungen erfüllt sind:
 
 | | Kriterium |
 |---|---|
@@ -215,8 +215,17 @@ auf denselben Basissignalen des Abschlusstests alle vier Bedingungen erfüllt si
 | (b) | gepaarter Bootstrap (10 000 Ziehungen der Signale, fester Seed): untere Grenze des **90-%-Konfidenzintervalls** der Differenz je Signal **> 0** |
 | (c) | Max-DD in R (Variante) ≤ Max-DD in R (BASIS) **+ 2 R** |
 | (d) | der Vorteil bleibt bei **+0.10** Preis Zusatzkosten je Trade bestehen (Differenz nach (a) dann weiterhin ≥ +0.02 R) |
+| (e) | echte Auswahl statt bloßem Weglassen: höchstens **5 %** von 2000 Zufallsfiltern, die jeweils **genauso viele** Basissignale zufällig nehmen (gleiche Portfolio-Simulation), erreichen ein R/Signal ≥ dem der Variante |
 
-Ist für einen Exit-Modus keine Lernvariante in allen vier Punkten erfolgreich, lautet das Urteil:
+Kriterium (e) kam nach der Kalibrierung auf synthetischen Daten hinzu – vor jeder Auswertung echter
+Kurse: In einer Welt ohne jede Vorhersagbarkeit erfüllte ein Modell (a)–(d) nur deshalb, weil es eine
+durch Kosten verlierende Basisstrategie überwiegend ausließ.
+
+Zusätzlich (getrennt vom Lernurteil) nennt der Bericht je Exit-Modus, ob die Standardvariante im
+Abschlusstest **absolut** profitabel ist (R/Signal > 0, auch bei +0.10 Zusatzkosten). Ist sie es nicht,
+ist der Test kein Beleg für einen Echtgeld-Einsatz – unabhängig davon, ob Lernen besser als BASIS war.
+
+Ist für einen Exit-Modus keine Lernvariante in allen fünf Punkten erfolgreich, lautet das Urteil:
 **kein robuster Vorteil gefunden – die Basisstrategie bleibt die Standardeinstellung.** Grundlage ist das
 Hauptszenario des Exit-Modus; die Kostenstress-Läufe werden zusätzlich ausgewiesen (Robustheit), ändern
 das Urteil aber nicht.

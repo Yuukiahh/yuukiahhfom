@@ -104,6 +104,15 @@ struct GenParams {
   double edgeVeryTightAtr = 2.0;  // very tight
   int edgeLiquidFrom = 8;         // liquid hours [from,to) server time
   int edgeLiquidTo = 17;
+  // edge_mode: 0 = step (continuation only if liquid && very tight, else reversion; default)
+  //            1 = smooth: signed drift (ATR) = strength * (base + todAmp*cos(2pi*(hour-todPeak)/24)
+  //                + rangeSlope*(rangeRef - rangeW/ATR)), i.e. linear in features a linear learner sees
+  int edgeMode = 0;
+  double edgeBase = -0.2;
+  double edgeTodAmp = 1.0;
+  double edgeTodPeak = 12.5;
+  double edgeRangeSlope = 0.8;
+  double edgeRangeRef = 1.6;
   int edgeMinMinutes = 60;        // episode duration uniform in [min,max] minutes
   int edgeMaxMinutes = 180;
   int sessionStartMin = 60;       // daily session 01:00 ..
