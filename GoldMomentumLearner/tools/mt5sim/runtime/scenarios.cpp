@@ -1304,7 +1304,7 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
   };
   // ---- A
   bool caseA = false;
-  const int64_t limitA = s.S.endMsc() - 120 * DAY;  // leave time for case B
+  const int64_t limitA = s.S.endMsc() - 170 * DAY;  // leave time for cases D, B, C
   for (int attempt = 1; attempt <= 60 && !caseA && t.nowMsc < limitA; attempt++) {
     // last ticks before the session end 23:55 (no ticks in the break: the condition is checked on ticks)
     bool ok = s.runUntil(limitA, [&](Terminal& tt) {
@@ -1353,6 +1353,69 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
             "equity=" + eq + " reference=" + ref);
   }
   s.check(caseA, "case A observed (restart in the daily break with an EA position in floating loss and a foreign deal)");
+  // ---- D: as A, but a fill on this symbol (manual BUY) at the session open + 10 ms, and the EA comes
+  //         back 1.2 s / 5 s / 30 s later, still in the first minute of the day: the fill does not
+  //         mark the day start as missed (reference = equity at the first tick, as for a running EA)
+  const int64_t limitD = s.S.endMsc() - 110 * DAY;  // leave time for cases B and C
+  const int64_t backs[] = {1200, 5000, 30000};
+  int doneD = 0;
+  for (int attempt = 1; attempt <= 80 && doneD < 3 && t.nowMsc < limitD; attempt++) {
+    bool ok = s.runUntil(limitD, [&](Terminal& tt) {
+      int x = tod(tt.nowMsc);
+      if (x < 23 * 3600 + 50 * 60 || x >= 23 * 3600 + 55 * 60) return false;
+      if ((((tt.nowMsc / 1000 / 86400) + 4) % 7) == 5) return false;  // Friday: next open is Monday
+      return s.eaPosition() != nullptr && tt.equity < tt.balance - 1.0;
+    }, MIN);
+    if (!ok || !s.eaPosition() || t.nowMsc >= limitD) break;
+    const int64_t day0 = t.nowMsc / 1000 / 86400;
+    s.runUntil(day0 * 86400 * 1000 + (23 * 3600 + 57 * 60) * 1000LL, [&](Terminal&) { return false; });
+    if (!s.eaPosition() || !(t.equity < t.balance - 1.0)) continue;
+    const int64_t r = s.eaNow();
+    const int64_t openMsc = (day0 + 1) * 86400 * 1000 + 3600 * 1000LL;  // session open 01:00
+    const int64_t back = backs[doneD];
+    if (!s.S.restart(openMsc + back - t.nowMsc, false, [&] {
+          Deal fd;
+          fd.ticket = t.nextDealTicket++;
+          fd.msc = openMsc + 10;
+          fd.type = DEAL_TYPE_BUY;
+          fd.entry = DEAL_ENTRY_IN;
+          fd.magic = 0;
+          fd.positionId = (long)fd.ticket;
+          fd.volume = 0.01;
+          fd.price = 1800.0;
+          fd.commission = -0.07;
+          fd.symbol = t.cfg.sym.name;
+          fd.comment = "manual";
+          t.balance += fd.commission;
+          fd.balanceAfter = t.balance;
+          t.dealIndex[fd.ticket] = t.deals.size();
+          t.deals.push_back(fd);
+        }))
+      break;
+    s.runUntil(s.S.endMsc(), [&](Terminal&) { return s.countEvents("NEW_DAY", r) > 0; }, MIN);
+    std::string eq, ref;
+    int64_t evTs = 0;
+    for (const Ev& e : s.events())
+      if (e.code == "NEW_DAY" && e.ts >= r) {
+        eq = detailValue(e.detail, "equity");
+        ref = detailValue(e.detail, "reference");
+        evTs = e.ts;
+        break;
+      }
+    if (eq.empty()) continue;
+    const int x = (int)(evTs % 86400);
+    if (x < 3600 || x >= 3660) {  // first tick not in the first minute (tick gap): not this case
+      s.info("case D attempt " + std::to_string(attempt) + ": first tick " + fmtTime(evTs) + " after the first minute - skipped");
+      continue;
+    }
+    doneD++;
+    s.info("case D: own-symbol fill at the open, EA back at open + " + std::to_string(back) + " ms, first tick " +
+           fmtTime(evTs));
+    s.check(eq == ref, "case D (back +" + std::to_string(back) + " ms): NEW_DAY reference = equity at the first tick",
+            "equity=" + eq + " reference=" + ref);
+  }
+  s.check(doneD == 3, "case D observed 3 times (own-symbol fill at the session open, EA back in the first minute)",
+          std::to_string(doneD) + " of 3");
   // ---- B: losing EA trade closed today, state lost, restart the same day (credit account)
   // ---- C: as B, but the terminal's local M1 history is still stale at the restart (newest bar from
   //         the previous day): the realized loss of the day must still count (finding PERS-4a-stale-m1)

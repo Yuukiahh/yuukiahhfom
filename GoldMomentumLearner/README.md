@@ -209,7 +209,7 @@ Kontowährung, Timer, Neustarts mit Ausfallzeit und gezielte Fehlerinjektion.
 | Tester-Isolation | zwei Backtests in derselben Installation | eigener Ordner je Lauf, keine Live-Daten berührt, identische Ergebnisse |
 | Festes Ziel: TP-Korrektur abgelehnt | Fill mit Slippage, Broker lehnt die Korrektur ab | TP wird nachgeholt auf Fill + 3R |
 | Tageslimit nach Zustandsverlust | 1 Trade/Tag erlaubt, Zustand nach dem ersten Trade gelöscht | Zähler kommt aus der Broker-Historie, kein zweiter Trade |
-| Perioden-Referenz nach Neustart | Neustart in der Tagespause mit offener Verlustposition und einem fremden EURUSD-Deal in der Pause; Bonus-Konto mit Zustandsverlust; dasselbe mit noch veralteter M1-Historie beim Start | Referenz = Equity beim ersten Tick (der fremde Deal ändert nichts); Verlust während der Auszeit zählt trotz Bonus und auch bei veralteter Historie |
+| Perioden-Referenz nach Neustart | Neustart in der Tagespause mit offener Verlustposition und einem fremden EURUSD-Deal in der Pause; dasselbe mit einem Fill auf Gold zur Sitzungseröffnung und Rückkehr des EA 1–30 s später; Bonus-Konto mit Zustandsverlust; dasselbe mit noch veralteter M1-Historie beim Start | Referenz = Equity beim ersten Tick (fremder Deal und Eröffnungs-Fill ändern nichts); Verlust während der Auszeit zählt trotz Bonus und auch bei veralteter Historie |
 
 **Unabhängige Prüfungen.** Der EA wurde in mehreren Runden adversariell geprüft: mehrere Prüfer mit
 getrennten Schwerpunkten (Strategie, Ausstieg, Persistenz, Neustart, Numerik, MQL5-Vertrag); jeder
@@ -307,12 +307,14 @@ bleibt die Basisstrategie Standard. Zusätzlich sagt der Bericht, ob die empfohl
   für das ganze Volumen; eine Notschließung schließt die Position ganz (Ereignis `FOREIGN_MERGE`).
 * **Start-Equity nach verpasstem Periodenbeginn** ist geschätzt: schwebende Gewinne/Verluste zum
   Periodenbeginn sind unbekannt und fehlen in der Schätzung. Ob der Periodenbeginn verpasst wurde,
-  erkennt der EA zum einen an Deals auf dem eigenen Symbol seit Periodenbeginn, die vor dem aktuellen
-  Tick liegen. Deals auf anderen Symbolen zählen nicht, weil diese auch in der Gold-Handelspause
-  laufen. Zum anderen erkennt er es an der M1-Historie. Ist die Historie direkt nach dem
-  Terminalstart noch veraltet **und** gab es keinen solchen Deal, gilt die Equity beim ersten Tick
-  als Referenz. Ein Verlust aus der Auszeit zählt dann nicht gegen die Tages- und Wochengrenze, wenn
-  er nur schwebend ist (Position noch offen) oder auf anderen Symbolen entstand.
+  erkennt der EA an M1-Kerzen oder an Deals auf dem eigenen Symbol, die seit Periodenbeginn und vor
+  der aktuellen Minute liegen. Deals auf anderen Symbolen zählen nicht, weil diese auch in der
+  Gold-Handelspause laufen. Die erste Minute einer Periode gilt nie als verpasst; dann ist die
+  Equity jetzt die beste Schätzung für die Equity beim ersten Tick, wie bei einem durchlaufenden EA.
+  Ist die Historie direkt nach dem Terminalstart noch veraltet **und** gab es keinen solchen Deal,
+  gilt die Equity beim ersten Tick als Referenz. Ein Verlust aus der Auszeit zählt dann nicht gegen
+  die Tages- und Wochengrenze, wenn er nur schwebend ist (Position noch offen) oder auf anderen
+  Symbolen entstand.
 * **Tag und Woche** richten sich nach der Serverzeit des Brokers.
 * `tester/run_all_tests.ps1` konnte hier nicht ausgeführt werden (kein Windows, kein Terminal).
 
