@@ -85,6 +85,7 @@ Die Nachrichten kommen aus dem **MT5-Wirtschaftskalender**.
 - Wird eine Seite ausgelöst, wird die andere sofort gelöscht (OCO).
 - Nicht ausgelöste Orders werden 90 Sekunden nach der Nachricht gelöscht.
 - Wird eine Order mit viel Slippage ausgeführt, setzt der Bot den Stop sofort auf den geplanten Abstand zurück.
+- Nimmt der Broker nur eine der beiden Orders an, wird auch diese gelöscht (sonst wäre es eine einseitige Wette).
 
 **Wichtig:** News-Trading ist das riskanteste am ganzen Bot. Auf echten Konten sind Spread-Sprünge und Slippage oft größer
 als der ganze geplante Gewinn. Nur auf Demo testen.
@@ -173,6 +174,7 @@ Um den Tageswechsel (17 Uhr New York) wird pausiert, weil die Spreads dort explo
 **News-Filter:** Standard: 15 Minuten vor und nach wichtigen USD-News nicht handeln (außer der News-Straddle).
 
 **Lern-Engine:** *Min. Schatten-Trades* (100), *Min. Vorteil* (0.02 R), *Vorsichts-Faktor* (1.5), *Halbwertszeit* (10 Tage).
+Zusätzlich müssen genug Trades aus den letzten Wochen stammen (bei 10 Tagen Halbwertszeit ca. 29 „aktuelle“ Trades).
 Höherer Vorsichts-Faktor bedeutet weniger, aber besser abgesicherte Live-Trades. Die strengen Werte sind Absicht:
 Der Bot prüft 8 Strategien gleichzeitig und immer wieder. Mit lockeren Werten gibt er sonst irgendwann
 eine Strategie frei, die nur Glück hatte.
@@ -189,7 +191,7 @@ etwa halbiert (aber nicht ins Plus gedreht).
 
 ```
 XAU Adaptive Scalper v1.20   [DEMO]  Hedging
-Status : LERNT (64/100 Schatten-Trades) - noch kein Live-Handel
+Status : LERNT (64/100, aktuell 22/29) - kein Live-Handel
 Konto  : Equity 3000.00   Heute +0.00 (+0.00%)
 Risiko : 0.50%/Trade x1.00   DD 0.0% (Stopp 10.0%)
 Markt  : Spread 0.18 (Schnitt 0.17)  ATR(M1) 1.85  Trend AUF
@@ -207,6 +209,10 @@ PB-R          64  -0.08  -0.25  lernt
 
 - **n** = Anzahl Schatten-Trades. **E[R]** = vorsichtig geschätzter Durchschnitt pro Trade in R.
   **Score** = untere Sicherheitsgrenze. Erst Score ≥ +0,02 (bei n ≥ 100) bedeutet „bereit“.
+- **aktuell 22/29**: Neuere Trades zählen mehr (Halbwertszeit). Für eine Freigabe müssen genug Trades
+  aus den letzten Wochen da sein, nicht nur alte.
+- **KEIN VORTEIL nach Kosten - beobachtet nur**: Es gibt genug Daten, aber keine Strategie lohnt sich gerade.
+  Das ist laut Backtest der häufigste Zustand.
 - Status-Wörter:
   - **lernt**: zu wenige Daten.
   - **kein Vorteil**: verliert nach Kosten, wird nicht gehandelt.
