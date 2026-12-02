@@ -71,6 +71,7 @@ static const char* kUsage =
     "  --restart-at TIME        restart at a server time (repeatable)\n"
     "  --downtime-min N         terminal downtime per restart (broker keeps executing SL/TP)\n"
     "  --kill-restart           restart without OnDeinit (terminal crash)\n"
+    "  --stale-restart          OnInit + first timer after a restart see the cached pre-downtime quote\n"
     "symbol:\n"
     "  --symbol NAME (XAUUSD.r) --digits N (2) --tick-size X --contract-size X (100)\n"
     "  --stops-level PTS --freeze-level PTS --volume-min X --volume-step X --volume-max X --volume-limit X\n"
@@ -101,7 +102,7 @@ struct Cli {
   }
 };
 
-static const char* kFlags[] = {"clean-root", "echo", "progress", "quiet", "hedging", "netting", "kill-restart",
+static const char* kFlags[] = {"clean-root", "echo", "progress", "quiet", "hedging", "netting", "kill-restart", "stale-restart",
                                "freeze-blocks-close", "fsync", "help", "keep-going", nullptr};
 static bool isFlag(const std::string& k) {
   for (int i = 0; kFlags[i]; i++)
@@ -375,6 +376,7 @@ static bool buildOptions(const Cli& c, RunOptions& o, std::string& err) {
   if (!integer("downtime-min", dm)) return false;
   o.downtimeMin = (int)dm;
   o.killOnRestart = c.has("kill-restart");
+  o.staleRestart = c.has("stale-restart");
   o.cleanRoot = c.has("clean-root");
   o.verbose = !c.has("quiet");
   o.progress = c.has("progress");

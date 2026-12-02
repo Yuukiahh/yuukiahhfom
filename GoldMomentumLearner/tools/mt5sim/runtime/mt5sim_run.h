@@ -23,6 +23,8 @@ struct RunOptions {
   std::vector<int64_t> restartAt;  // server times (seconds)
   int downtimeMin = 0;
   bool killOnRestart = false;  // restart without OnDeinit (terminal crash)
+  bool staleRestart = false;   // after a restart OnInit and the first timer event see the cached last quote
+                               // from before the downtime (terminal not yet reconnected), as in real MT5
   bool cleanRoot = false;      // delete the simulated installation before the run
   bool verbose = true;
   bool progress = false;

@@ -50,6 +50,8 @@
 #define GML_MIN_WINDOW_MS        60000
 #define GML_LIVE_GAP_MS          1000
 #define GML_LIVE_GAP_MAX_MS      600000
+#define GML_ERR_HISTORY_TIMEOUT  4403     // CopyTicks*: history not synchronized within the timeout
+#define GML_TICK_TIMEOUT_RETRIES 5        // replay window retries after ERR_HISTORY_TIMEOUT
 #define GML_HIST_WAIT_MS         60000
 #define GML_TSTAT_INF            999999.0
 
@@ -424,7 +426,9 @@ bool      g_rpSetupPending;
 bool      g_rpIsBootstrap;
 bool      g_rpEvalBars;
 datetime  g_rpMinBar;
-datetime  g_rpEnd;             // replay evaluates decisions D <= g_rpEnd
+datetime  g_rpEnd;             // replay evaluates decisions D <= g_rpEnd (extended while live bars arrive)
+datetime  g_rpEnd0;            // g_rpEnd at replay start: later decisions are live-era bars
+int       g_rpTickRetries;     // partial / timed out CopyTicksRange results of the current window
 long      g_rpStartMsc;
 long      g_rpCursorMsc;
 long      g_rpWindowMs;
@@ -2252,7 +2256,7 @@ void GML_ComputeStop(const int dir, const double entry, const double riskDist,
       else
          stageStop = entry + dir * 2.0 * riskDist;
    slOut = stageStop;
-   if(st >= 3 && exitMode == (int)GML_EXIT_TREND_RUNNER)
+   if(st >= 3 && exitMode == (int)GML_EXIT_TREND_RUNNER && atrRef > 0.0)   // finding NUM-2: no trail without ATR
      {
       double trail = bestEff - dir * InpTrailAtrMult * atrRef;
       if(dir > 0)
@@ -2562,6 +2566,74 @@ void GML_ObsProcessTick(const MqlTick &t, const int syncFilter, const bool repla
 //==================================================================
 // DAILY / WEEKLY REFERENCES AND LOCKS (spec 6.2)
 //==================================================================
+// Findings PERS-4 / BRK-3: broker history since 'from' - realized trading P/L of the account
+// (buy/sell deals of all symbols) and the number of own entries (distinct positions opened by
+// this EA on this symbol). Returns false if the history is not available.
+bool GML_HistorySince(const datetime from, double &tradingPl, int &ownEntries)
+  {
+   tradingPl = 0.0;
+   ownEntries = 0;
+   if((long)from <= 0)
+      return false;
+   datetime to = (datetime)((long)TimeCurrent() + 86400);
+   if(!HistorySelect(from, to))
+      return false;
+   long seen[];
+   int ns = 0;
+   int nd = HistoryDealsTotal();
+   for(int k = 0; k < nd; k++)
+     {
+      ulong dt = HistoryDealGetTicket(k);
+      if(dt == 0)
+         continue;
+      if((long)HistoryDealGetInteger(dt, DEAL_TIME) < (long)from)
+         continue;
+      long typ = HistoryDealGetInteger(dt, DEAL_TYPE);
+      if(typ != (long)DEAL_TYPE_BUY && typ != (long)DEAL_TYPE_SELL)
+         continue;
+      tradingPl += HistoryDealGetDouble(dt, DEAL_PROFIT) + HistoryDealGetDouble(dt, DEAL_COMMISSION) +
+                   HistoryDealGetDouble(dt, DEAL_SWAP) + HistoryDealGetDouble(dt, DEAL_FEE);
+      if(HistoryDealGetInteger(dt, DEAL_ENTRY) != (long)DEAL_ENTRY_IN)
+         continue;
+      if(HistoryDealGetInteger(dt, DEAL_MAGIC) != InpMagic || HistoryDealGetString(dt, DEAL_SYMBOL) != _Symbol)
+         continue;
+      long pid = HistoryDealGetInteger(dt, DEAL_POSITION_ID);
+      bool dup = false;
+      for(int j = 0; j < ns; j++)
+        {
+         if(seen[j] == pid)
+           {
+            dup = true;
+            break;
+           }
+        }
+      if(dup)
+         continue;
+      ArrayResize(seen, ns + 1);
+      seen[ns] = pid;
+      ns++;
+     }
+   ownEntries = ns;
+   return true;
+  }
+
+// the trade counter of the day never falls below the own entries in the broker history
+void GML_SyncTradesToday()
+  {
+   if((long)g_state.dayStart <= 0)
+      return;
+   double pl = 0.0;
+   int own = 0;
+   if(!GML_HistorySince(g_state.dayStart, pl, own))
+      return;
+   if(own > g_state.tradesToday)
+     {
+      GML_Event("TRADES_TODAY_SYNC", StringFormat("trades today %d -> %d (broker history)", g_state.tradesToday, own));
+      g_state.tradesToday = own;
+      GML_SaveState();
+     }
+  }
+
 void GML_UpdatePeriods(const datetime now)
   {
    if((long)now <= 0)
@@ -2570,22 +2642,47 @@ void GML_UpdatePeriods(const datetime now)
    bool changed = false;
    datetime ds = GML_DayStart(now);
    datetime ws = GML_WeekStart(now);
+   // first tick of this EA instance: a period may have started while the EA was not running -
+   // its start equity is estimated from the balance minus the realized trading P/L since then
+   // (the higher of estimate and current equity: losses while offline still count)
+   bool firstTick = (g_lastLiveMsc <= 0);
    if((long)ds != (long)g_state.dayStart)
      {
+      double ref = eq;
+      double pl = 0.0;
+      int own = 0;
+      bool hist = GML_HistorySince(ds, pl, own);
+      if(hist && firstTick)
+        {
+         double est = AccountInfoDouble(ACCOUNT_BALANCE) - pl;
+         if(est > ref)
+            ref = est;
+        }
       g_state.dayStart = ds;
-      g_state.dayStartEquity = eq;
+      g_state.dayStartEquity = ref;
       g_state.dayLocked = 0;
       g_state.tradesToday = 0;
+      if(hist)
+         g_state.tradesToday = own;
       changed = true;
-      GML_Event("NEW_DAY", StringFormat("day=%s equity=%.2f", GML_TS(ds), eq));
+      GML_Event("NEW_DAY", StringFormat("day=%s equity=%.2f reference=%.2f trades=%d", GML_TS(ds), eq, ref, g_state.tradesToday));
      }
    if((long)ws != (long)g_state.weekStart)
      {
+      double refW = eq;
+      double plW = 0.0;
+      int ownW = 0;
+      if(firstTick && GML_HistorySince(ws, plW, ownW))
+        {
+         double estW = AccountInfoDouble(ACCOUNT_BALANCE) - plW;
+         if(estW > refW)
+            refW = estW;
+        }
       g_state.weekStart = ws;
-      g_state.weekStartEquity = eq;
+      g_state.weekStartEquity = refW;
       g_state.weekLocked = 0;
       changed = true;
-      GML_Event("NEW_WEEK", StringFormat("week=%s equity=%.2f", GML_TS(ws), eq));
+      GML_Event("NEW_WEEK", StringFormat("week=%s equity=%.2f reference=%.2f", GML_TS(ws), eq, refW));
      }
    if(g_state.dayLocked == 0 && g_state.dayStartEquity > 0.0)
      {
@@ -2737,6 +2834,14 @@ string GML_ComputeLots(const int dir, const double entryReq, const double slReq,
       double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
       vpu = GML_Div(tv, ts, 0.0);
       lossPerLot = vpu * riskDist;
+     }
+   // finding NUM-1: without a value per price unit the loss per lot is unknown - the size would
+   // only be limited by the commission and the volume cap
+   if(vpu <= 0.0 || !MathIsValidNumber(vpu) || lossPerLot <= 0.0 || !MathIsValidNumber(lossPerLot))
+     {
+      vpu = 0.0;
+      why = "Wert je Preiseinheit unbekannt (OrderCalcProfit/TickValue)";
+      return "NO_MARGIN";
      }
    double costPerLot = InpCommissionPerLot + InpSlippagePrice * vpu;
    double raw = GML_Div(riskMoney, lossPerLot + costPerLot, 0.0);
@@ -3201,7 +3306,8 @@ void GML_LinkExecOnObsClose(const GMLObs &o)
       GMLPosHist hh;
       ZeroMemory(hh);
       GML_ReadPosHistory(g_pos[i].posId, hh);
-      GML_WriteExecRow(g_pos[i], hh, true, o.netR);
+      if(!GML_ExecRowExists(g_pos[i].obsId, g_pos[i].ticket))
+         GML_WriteExecRow(g_pos[i], hh, true, o.netR);
       GML_PosRemoveAt(i);
      }
   }
@@ -3235,7 +3341,9 @@ void GML_FinalizePos(const int i, const GMLPosHist &hh, const string code)
    double vr = 0.0;
    if(di >= 0)
       vr = g_ds[di].netR;
-   GML_WriteExecRow(p, hh, (di >= 0), vr);
+   // finding PERS-5: a restart between the row and the state save must not write the row twice
+   if(!GML_ExecRowExists(p.obsId, p.ticket))
+      GML_WriteExecRow(p, hh, (di >= 0), vr);
    GML_PosRemoveAt(i);
    GML_SaveState();
   }
@@ -3274,6 +3382,13 @@ bool GML_ClosePosition(const int i, const MqlTick &t, const string code)
    if(!PositionSelectByTicket(g_pos[i].ticket))
       return false;
    double vol = PositionGetDouble(POSITION_VOLUME);
+   // finding BRK-2 (netting): a foreign order may have been merged into this position after the
+   // entry. The broker SL is position-level and already protects the merged volume, so the safety
+   // close follows the SL semantics and closes the position; a partial close would leave a remainder
+   // with this EA's magic that the next scan would adopt and close again. Logged for transparency.
+   string volNote = "";
+   if(g_pos[i].lots > 0.0 && MathAbs(vol - g_pos[i].lots) > 1e-9)
+      volNote = StringFormat(" (FOREIGN_MERGE: position volume %.2f, own %.2f)", vol, g_pos[i].lots);
    int dir = g_pos[i].dir;
    MqlTradeRequest req;
    MqlTradeResult res;
@@ -3301,10 +3416,10 @@ bool GML_ClosePosition(const int i, const MqlTick &t, const string code)
    g_pos[i].lastModifyMsc = msc;
    g_pos[i].emergencyClosed = 1;
    bool ok = GML_RetcodeOk(res.retcode);
-   GML_Event(code, StringFormat("ticket=%I64d %s price=%s slPending=%s slConfirmed=%s stage %d/%d retcode=%d%s",
+   GML_Event(code, StringFormat("ticket=%I64d %s price=%s slPending=%s slConfirmed=%s stage %d/%d retcode=%d%s%s",
                                 (long)g_pos[i].ticket, GML_DirName(dir), GML_P(req.price), GML_P(g_pos[i].slPending),
                                 GML_P(g_pos[i].slConfirmed), g_pos[i].stageConfirmed, g_pos[i].stagePending,
-                                res.retcode, (ok ? "" : " FAILED")));
+                                res.retcode, (ok ? "" : " FAILED"), volNote));
    GML_SaveState();
    return ok;
   }
@@ -3322,6 +3437,105 @@ double GML_MinStopDist()
    return (double)lv * g_point + tick;
   }
 
+// Fixed target (finding BRK-1): TP the broker position should carry, entry + dir*InpTargetR*riskDist
+// from the real fill. Returns 0 if nothing is to be changed: other exit mode, TP already right, or a TP
+// that is neither missing nor the one the EA requested at entry (a manual TP is kept).
+double GML_TpWanted(const int i, const double tpB)
+  {
+   if((int)InpExitMode != (int)GML_EXIT_FIXED_TARGET || g_pos[i].riskDist <= 0.0 || g_pos[i].entry <= 0.0)
+      return 0.0;
+   double tick = g_tickSize;
+   if(tick <= 0.0)
+      tick = g_point;
+   int dir = g_pos[i].dir;
+   double tpWant = GML_RoundTick(g_pos[i].entry + dir * InpTargetR * g_pos[i].riskDist);
+   if(tpWant <= 0.0)
+      return 0.0;
+   if(tpB > 0.0 && MathAbs(tpB - tpWant) < tick * 0.5)
+      return 0.0;
+   if(g_pos[i].reconstructed != 0)
+     {
+      // restored without state: 1R may be inferred from a moved SL - only a missing TP is set,
+      // and only if the reconstructed risk distance is a plausible initial stop
+      if(tpB > 0.0 || g_pos[i].atrRef <= 0.0 || g_pos[i].riskDist < InpMinStopAtr * g_pos[i].atrRef - tick)
+         return 0.0;
+      return tpWant;
+     }
+   if(tpB > 0.0)
+     {
+      double er = g_pos[i].entryRequested;
+      if(er <= 0.0 || g_pos[i].sl0 <= 0.0)
+         return 0.0;
+      double tpReq = GML_RoundTick(er + dir * InpTargetR * MathAbs(er - g_pos[i].sl0));
+      if(MathAbs(tpB - tpReq) >= tick * 0.5)
+         return 0.0;
+     }
+   return tpWant;
+  }
+
+// true if a TP at 'tp' may be placed now (stops level / freeze level from the current price)
+bool GML_TpPlaceable(const int dir, const double tp, const MqlTick &t)
+  {
+   double minDist = GML_MinStopDist();
+   if(dir > 0)
+      return (tp >= t.bid + minDist);
+   return (tp <= t.ask - minDist);
+  }
+
+// true if the broker refuses any modification now: SL or TP inside the freeze level
+bool GML_PosFrozen(const int dir, const MqlTick &t, const double slB, const double tpB)
+  {
+   long freezeL = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL);
+   double freezeDist = (double)freezeL * g_point;
+   if(freezeDist <= 0.0)
+      return false;
+   if(dir > 0)
+      return ((slB > 0.0 && t.bid - slB <= freezeDist) || (tpB > 0.0 && tpB - t.bid <= freezeDist));
+   return ((slB > 0.0 && slB - t.ask <= freezeDist) || (tpB > 0.0 && t.ask - tpB <= freezeDist));
+  }
+
+// Fixed target: keep the broker TP at the target from the real fill until the broker confirms it.
+// Returns false if the position was closed (TP level already passed) and must not be managed further.
+bool GML_MaintainTp(const int i, const MqlTick &t, const double slB, double &tpB)
+  {
+   double tpWant = GML_TpWanted(i, tpB);
+   if(tpWant <= 0.0)
+      return true;
+   int dir = g_pos[i].dir;
+   bool hit = false;
+   if(dir > 0)
+      hit = (t.bid >= tpWant);
+   else
+      hit = (t.ask <= tpWant);
+   if(hit)
+     {
+      GML_ClosePosition(i, t, "TP_REACHED_CLOSE");
+      return false;
+     }
+   long msc = GML_TickMsc(t);
+   bool throttled = (g_pos[i].lastModifyMsc > 0 && msc - g_pos[i].lastModifyMsc < (long)InpModifyMinIntervalMs);
+   if(throttled || !GML_TpPlaceable(dir, tpWant, t) || GML_PosFrozen(dir, t, slB, tpB))
+      return true;                  // retry at a later tick
+   g_pos[i].lastModifyMsc = msc;
+   uint rc = GML_SendSLTP(g_pos[i].ticket, slB, tpWant);
+   if(GML_RetcodeOk(rc) && PositionSelectByTicket(g_pos[i].ticket))
+     {
+      double tpNew = PositionGetDouble(POSITION_TP);
+      GML_Event("TP_CORRECTED", StringFormat("ticket=%I64d tp %s -> %s (target %s) retcode=%d", (long)g_pos[i].ticket,
+                                             GML_P(tpB), GML_P(tpNew), GML_P(tpWant), rc));
+      tpB = tpNew;
+      g_pos[i].tp = tpNew;
+      GML_SaveState();
+     }
+   else
+     {
+      g_pos[i].rejectCount++;
+      GML_Event("TP_CORRECT_REJECT", StringFormat("ticket=%I64d tp %s -> %s retcode=%d rejects=%d", (long)g_pos[i].ticket,
+                                                  GML_P(tpB), GML_P(tpWant), rc, g_pos[i].rejectCount));
+     }
+   return true;
+  }
+
 // broker position without SL: set sl0 immediately; close if price is already beyond sl0
 void GML_EnsureStopLoss(const int i, const MqlTick &t)
   {
@@ -3330,6 +3544,9 @@ void GML_EnsureStopLoss(const int i, const MqlTick &t)
    int dir = g_pos[i].dir;
    double sl0 = g_pos[i].sl0;
    double tpB = PositionGetDouble(POSITION_TP);
+   double tpW = GML_TpWanted(i, tpB);
+   if(tpW > 0.0 && GML_TpPlaceable(dir, tpW, t))
+      tpB = tpW;                    // fixed target from the real fill travels with the missing SL
    long msc = GML_TickMsc(t);
    bool beyond = false;
    if(dir > 0)
@@ -3360,6 +3577,8 @@ void GML_EnsureStopLoss(const int i, const MqlTick &t)
          slNew = PositionGetDouble(POSITION_SL);
       g_pos[i].slConfirmed = slNew;
       g_pos[i].slPending = slNew;
+      if(PositionSelectByTicket(g_pos[i].ticket))
+         g_pos[i].tp = PositionGetDouble(POSITION_TP);
       GML_Event("SL_MISSING_SET", StringFormat("ticket=%I64d sl=%s retcode=%d", (long)g_pos[i].ticket, GML_P(slNew), rc));
       GML_SaveState();
      }
@@ -3405,6 +3624,20 @@ void GML_ManageOne(const int i, const MqlTick &t)
      {
       GML_EnsureStopLoss(i, t);
       return;
+     }
+   // fixed target: TP from the real fill (also after a rejected correction at entry)
+   if(!GML_MaintainTp(i, t, slB, tpB))
+      return;
+   // finding NUM-2: a position without reference ATR (restored / reconstructed) gets the current ATR
+   if(g_pos[i].atrRef <= 0.0)
+     {
+      double a = GML_CurrentAtr();
+      if(a > 0.0)
+        {
+         g_pos[i].atrRef = a;
+         GML_Event("POS_ATR_REFRESHED", StringFormat("ticket=%I64d atrRef=%s", (long)g_pos[i].ticket, GML_P(a)));
+         GML_SaveState();
+        }
      }
    // step 2: target stop via the shared function
    int st = 0;
@@ -3755,7 +3988,10 @@ void GML_ScanUnknownPositions()
    for(int j = 0; j < nf; j++)
       GML_ReconstructPosition(found[j]);
    if(nf > 0)
+     {
       GML_SaveState();
+      GML_SyncTradesToday();
+     }
   }
 
 // OnInit: match broker positions and records
@@ -4712,7 +4948,9 @@ void GML_MarkAllSynced()
       g_obsSync[i] = 1;
   }
 
-// Replay/live boundary (spec 2.1): the replay owns decisions D <= g_rpEnd (= bar open at start).
+// Replay/live boundary (spec 2.1): the replay owns decisions D <= g_rpEnd (= bar open at start,
+// extended to the live bar open while the replay still evaluates bars; it never reads ticks beyond
+// the last tick the live path processed).
 // A bar is only evaluated when a tick of the following bar is seen. If no tick of the bar g_rpEnd
 // had arrived when the replay finished, the signal bar g_rpEnd-300 was never evaluated and the live
 // path would skip it (g_lastBarOpen already equals g_rpEnd). Re-arm the live new-bar detection so the
@@ -4730,18 +4968,24 @@ void GML_LiveTakeOverLastBar()
    GML_Verbose(StringFormat("bar %s handed over to the live path", GML_TS((datetime)lastBar)));
   }
 
-void GML_ReplaySetup()
+// Called from OnTick with the first fresh tick after OnInit (finding PERS-1): at OnInit the
+// terminal may still show the cached quote of the last session, which would fix the replay horizon
+// and the catch-up of open observations at a stale time.
+void GML_ReplaySetup(const datetime tickTime)
   {
    g_rpSetupPending = false;
    datetime now = TimeCurrent();
+   if((long)tickTime > (long)now)
+      now = tickTime;
    if((long)now <= 0)
      {
-      g_rpSetupPending = true;      // not connected yet: retry from OnTimer
+      g_rpSetupPending = true;      // not connected yet: retry at the next tick
       return;
      }
    if((long)g_lastBarOpen <= 0)
       g_lastBarOpen = GML_BarOpen(now);
    g_rpEnd = g_lastBarOpen;          // replay: decisions D <= g_rpEnd, live: D > g_rpEnd
+   g_rpEnd0 = g_rpEnd;
    datetime lastSeen = g_state.lastBarSeen;
    if((long)lastSeen <= 0)
      {
@@ -4779,6 +5023,7 @@ void GML_ReplaySetup()
       if(g_state.bootstrapDone == 0 && ArraySize(g_ds) > 0)
          g_state.bootstrapDone = 1;
       GML_LiveTakeOverLastBar();     // nothing to replay: the current decision belongs to the live path
+      GML_MaybeTrain();              // an attempt that was due at OnInit waited for the setup
       return;
      }
    g_rpActive = true;
@@ -4791,6 +5036,7 @@ void GML_ReplaySetup()
    g_rpHasCand = false;
    ZeroMemory(g_rpCand);
    g_rpRetries = 0;
+   g_rpTickRetries = 0;
    g_rpObsCreated = 0;
    g_rpSignals = 0;
    g_rpLastSigLong = GML_LastSignalBarFromObs(1, fromBar);
@@ -4821,6 +5067,7 @@ void GML_StartCatchup()
    g_rpCursorMsc = startMsc;
    g_rpWindowMs = GML_REPLAY_WINDOW_MS;
    g_rpRetries = 0;
+   g_rpTickRetries = 0;
    g_rpHasCand = false;
    GML_Event("CATCHUP_START", StringFormat("ticks from %s", GML_TSS((datetime)(startMsc / 1000))));
   }
@@ -4848,6 +5095,9 @@ void GML_ReplayTryCandidate(const MqlTick &t)
    GML_ApplyPolicies(ob, g_rpCand.decision, true);
    GML_ObsAdd(ob, 0);
    g_rpObsCreated++;
+   if((long)g_rpCand.decision > (long)g_rpEnd0)
+      GML_Event("REPLAY_LIVE_SIGNAL_VIRTUAL", StringFormat("signal bar %s %s arrived during the catch-up: observed virtually, no order",
+                GML_TS(g_rpCand.signalBar), GML_DirName(ob.dir)));
    GML_JournalSignal(t.time, "VALID", "REPLAY", ob, ob.sl0, 0.0, true);
   }
 
@@ -4953,11 +5203,24 @@ void GML_ReplayStep()
   {
    if(!g_rpActive)
       return;
+   // Findings PERS-6 / LRN-1: while the replay evaluates bars it owns every bar up to the live
+   // position, so one-entry-per-breakout (rule 8) sees all earlier signals in chronological order.
+   // The live path only records the new bar opens (GML_LiveSignalStep) until the replay has caught up.
+   if(g_rpEvalBars && (long)g_lastBarOpen > (long)g_rpEnd)
+      g_rpEnd = g_lastBarOpen;
+   if((long)g_state.lastSignalBarLong > (long)g_rpLastSigLong)
+      g_rpLastSigLong = g_state.lastSignalBarLong;
+   if((long)g_state.lastSignalBarShort > (long)g_rpLastSigShort)
+      g_rpLastSigShort = g_state.lastSignalBarShort;
    MqlTick cur;
    ZeroMemory(cur);
    long endMsc = (long)TimeCurrent() * 1000 + 999;
    if(SymbolInfoTick(_Symbol, cur) && GML_TickMsc(cur) > 0)
       endMsc = GML_TickMsc(cur);
+   // never beyond the last tick the live path has processed: later ticks belong to the live path
+   // (and to GML_LiveGapCatchup for ticks OnTick did not see)
+   if(g_lastLiveMsc > 0 && g_lastLiveMsc < endMsc)
+      endMsc = g_lastLiveMsc;
    if(g_rpCursorMsc > endMsc)
      {
       GML_ReplayFinish();
@@ -4976,17 +5239,29 @@ void GML_ReplayStep()
    MqlTick ticks[];
    ResetLastError();
    int n = CopyTicksRange(_Symbol, ticks, COPY_TICKS_INFO, (ulong)g_rpCursorMsc, (ulong)wEnd);
+   int tickErr = GetLastError();
    if(n < 0)
      {
       g_rpRetries++;
       if(g_rpRetries > 30)
         {
          GML_Event("REPLAY_TICKS_MISSING", StringFormat("%s .. %s err=%d - window skipped",
-                   GML_TSS((datetime)(g_rpCursorMsc / 1000)), GML_TSS((datetime)(wEnd / 1000)), GetLastError()));
+                   GML_TSS((datetime)(g_rpCursorMsc / 1000)), GML_TSS((datetime)(wEnd / 1000)), tickErr));
          g_rpCursorMsc = wEnd + 1;
          g_rpRetries = 0;
+         g_rpTickRetries = 0;
         }
       return;
+     }
+   // findings PERS-2 / LRN-2: tick history not synchronized within the timeout - the result may be
+   // incomplete. Retry the window a few times (each call may block for a while) before using it.
+   if(tickErr == GML_ERR_HISTORY_TIMEOUT)
+     {
+      g_rpTickRetries++;
+      if(g_rpTickRetries <= GML_TICK_TIMEOUT_RETRIES)
+         return;
+      GML_Event("REPLAY_TICKS_MISSING", StringFormat("%s .. %s: tick history incomplete after %d timeouts - continuing with %d ticks",
+                GML_TSS((datetime)(g_rpCursorMsc / 1000)), GML_TSS((datetime)(wEnd / 1000)), GML_TICK_TIMEOUT_RETRIES, n));
      }
    if(n > GML_MAX_TICKS_CHUNK && g_rpWindowMs > GML_MIN_WINDOW_MS)
      {
@@ -4994,6 +5269,7 @@ void GML_ReplayStep()
       return;
      }
    g_rpRetries = 0;
+   g_rpTickRetries = 0;
    g_liveGapCheck = true;            // OnTick events are dropped while this chunk is processed
    for(int j = 0; j < n; j++)
      {
@@ -5056,8 +5332,22 @@ void GML_LiveGapCatchup(const MqlTick &t)
       return;
      }
    MqlTick tk[];
+   ResetLastError();
    int got = CopyTicksRange(_Symbol, tk, COPY_TICKS_INFO, (ulong)g_lastLiveMsc, (ulong)(msc - 1));
-   if(got <= 0)
+   int gotErr = GetLastError();
+   if(got < 0 || gotErr == GML_ERR_HISTORY_TIMEOUT)
+     {
+      // findings PERS-2 / LRN-2: the skipped ticks could not be fetched (completely) now - the
+      // timer-driven catch-up engine advances these observations instead of silently skipping ticks
+      for(int k = 0; k < n; k++)
+         g_obsSync[k] = 0;
+      if(!g_rpActive)
+         GML_StartCatchup();
+      GML_Event("LIVE_GAP_DEFERRED", StringFormat("ticks %s .. %s not available now (n=%d err=%d) - catch-up engine",
+                GML_TSS((datetime)(g_lastLiveMsc / 1000)), GML_TSS((datetime)(msc / 1000)), got, gotErr));
+      return;
+     }
+   if(got == 0)
       return;
    for(int j = 0; j < got; j++)
      {
@@ -5134,7 +5424,7 @@ void GML_LiveSignalStep(const MqlTick &t)
          GML_LiveTryCandidate(t);     // a candidate of an earlier bar is late by now
       datetime D = curBar;
       datetime B = (datetime)((long)D - 300);
-      bool replayOwns = (g_rpActive && g_rpEvalBars && (long)D <= (long)g_rpEnd);
+      bool replayOwns = (g_rpActive && g_rpEvalBars);   // the replay evaluates it once it has caught up
       if((long)B > (long)g_state.lastSignalBarEvaluated && !replayOwns && !g_rpSetupPending)
         {
          g_state.lastSignalBarEvaluated = B;
@@ -5225,7 +5515,7 @@ void GML_UpdatePanel(const bool force)
       rp = StringFormat("laeuft (%.0f%%)", GML_ReplayProgress());
    else
       if(g_rpSetupPending)
-         rp = "wartet auf Verbindung";
+         rp = "wartet auf den ersten Tick";
    if(g_isTester)
       rp = "aus (Tester)";
    s = s + nl + StringFormat("Lernbeispiele: %d abgeschlossen, %d offen | naechste Pruefung bei %d | Replay: %s",
@@ -5728,6 +6018,8 @@ void GML_ResetGlobals()
    g_rpEvalBars = false;
    g_rpMinBar = 0;
    g_rpEnd = 0;
+   g_rpEnd0 = 0;
+   g_rpTickRetries = 0;
    g_rpStartMsc = 0;
    g_rpCursorMsc = 0;
    g_rpWindowMs = GML_REPLAY_WINDOW_MS;
@@ -5884,6 +6176,14 @@ void GML_LoadModels()
         }
    g_hasFrozen = false;
    ZeroMemory(g_mFrozen);
+   // finding PERS-3: state lost (state.bin and mirror unreadable) but the frozen snapshot files exist:
+   // the snapshot is taken once and must never be replaced by a later model
+   if(g_state.frozenTaken == 0 && g_folderReady &&
+      (FileIsExist(g_folder + "model_frozen.bin", 0) || FileIsExist(g_folder + "model_frozen.mir", 0)))
+     {
+      g_state.frozenTaken = 1;
+      GML_Event("FROZEN_SLOT_KEPT", "state without frozen flag but model_frozen.* exists: snapshot kept, not retaken");
+     }
    if(g_state.frozenTaken != 0)
      {
       GMLModel mf;
@@ -5893,6 +6193,7 @@ void GML_LoadModels()
         {
          g_mFrozen = mf;
          g_hasFrozen = (mf.version > 0 && mf.accepted != 0);
+         g_state.frozenVersion = mf.version;
         }
       else
          GML_Event("MODEL_CORRUPT_ALL_BASELINE", StringFormat("frozen snapshot not loadable (status %d) -> frozen policy = base strategy", rf));
@@ -5902,6 +6203,16 @@ void GML_LoadModels()
       g_state.modelVersionCounter = g_state.activeVersion;
    if(g_hasFrozen && g_state.modelVersionCounter < g_mFrozen.version)
       g_state.modelVersionCounter = g_mFrozen.version;
+   // a lost state must not reuse the numbers of rejected candidates either (model_v<N>.txt exists)
+   if(g_folderReady)
+     {
+      int guard = 0;
+      while(guard < 100000 && FileIsExist(g_folder + StringFormat("model_v%I64d.txt", g_state.modelVersionCounter + 1), 0))
+        {
+         g_state.modelVersionCounter++;
+         guard++;
+        }
+     }
   }
 
 // average real-virtual deviation from executions.csv (panel statistic)
@@ -5999,11 +6310,15 @@ int OnInit()
    if(g_state.frozenTaken == 0 && (long)InpHoldoutStart == 0 && (int)InpVariant == (int)GML_VAR_FROZEN)
       GML_TakeFrozenSnapshot("first OnInit (no holdout)");
    GML_ReconcilePositions();
-   datetime now = TimeCurrent();
-   if((long)now > 0)
-      g_lastBarOpen = GML_BarOpen(now);
-   if(!g_isTester)
-      GML_ReplaySetup();
+   GML_SyncTradesToday();
+   if(g_isTester)
+     {
+      datetime now = TimeCurrent();
+      if((long)now > 0)
+         g_lastBarOpen = GML_BarOpen(now);
+     }
+   else
+      g_rpSetupPending = true;       // replay horizon from the first fresh tick (OnTick), not from a cached quote
    GML_LoadFillStats();
    GML_InitAttemptText();
    GML_WriteRunInfo();
@@ -6040,6 +6355,8 @@ void OnTick()
    ZeroMemory(t);
    if(!SymbolInfoTick(_Symbol, t))
       return;
+   if(g_rpSetupPending && t.bid > 0.0 && t.ask > 0.0)
+      GML_ReplaySetup(t.time);
    GML_ProcessLiveTick(t);
   }
 
@@ -6047,8 +6364,6 @@ void OnTimer()
   {
    if(!g_initDone)
       return;
-   if(g_rpSetupPending)
-      GML_ReplaySetup();
    if(g_rpActive)
       GML_ReplayStep();
    GML_UpdatePanel(false);

@@ -254,6 +254,7 @@ bool Session::restart(int64_t downtimeMs, bool kill, const std::function<void()>
   t.sysLog(std::string(kill ? "terminal killed" : "terminal closed") + " (restart, downtime " +
            std::to_string(downtimeMs / 1000) + " s)");
   t.stopEA(REASON_CLOSE, !kill);
+  MqlTick staleTick = t.cur;  // last quote the terminal saw before it went down
   if (whileDown) whileDown();
   // the broker keeps running: SL/TP are executed without the EA
   int64_t until = t.nowMsc + std::max<int64_t>(0, downtimeMs);
@@ -261,7 +262,14 @@ bool Session::restart(int64_t downtimeMs, bool kill, const std::function<void()>
   if (until > t.nowMsc) t.nowMsc = until;
   t.restarts++;
   std::string err;
+  // real MT5 loads experts before the terminal has reconnected: OnInit (and possibly the first timer
+  // event) still see the cached quote from before the downtime; the next real tick replaces it
+  if (opt.staleRestart) t.cur = staleTick;
   bool ok = startEA(err);
+  if (opt.staleRestart && ok && t.eaAlive && t.timerPeriodMs > 0) {
+    t.nextTimerMsc = t.nowMsc;
+    t.fireTimersUntil(t.nowMsc);
+  }
   if (!ok && opt.verbose) fprintf(stderr, "mt5sim: restart: %s\n", err.c_str());
   return ok;
 }

@@ -4,7 +4,8 @@
 #   2. C++ unit tests of the broker/runtime
 #   3. sample EA (tests/sample_ea.mq5): backtest, live with restart, EUR+netting account
 #   4. throughput of a trivial EA (target >= 2M ticks/s)
-#   5. optional (--scenarios): build the real EA (GoldMomentumLearner.mq5) and run every scenario
+#   5. optional (--scenarios): build the real EA (GoldMomentumLearner.mq5), run every scenario and
+#      the restart equivalence regression (tests/restart_equivalence.py)
 #
 #   tools/mt5sim/tests/run_tests.sh [--debug] [--work DIR] [--scenarios]
 set -uo pipefail
@@ -91,6 +92,9 @@ if [[ $scenarios -eq 1 ]]; then
       ASAN_OPTIONS=handle_sigfpe=0:allow_user_segv_handler=1:detect_leaks=0 \
       "$ebin" scenario all --out "$work/scenarios" --quiet | grep -E "^(FAIL|SCENARIO|INFO .*wall)|scenario summary|scenarios failed"
     result "${PIPESTATUS[0]}" scenarios
+    step "restart equivalence with the real EA (stale quote at OnInit, killed restarts, bootstrap)"
+    python3 "$here/restart_equivalence.py" "$ebin" "$work/restart_eq" | grep -E "^(FAIL|ALL)|failed"
+    result "${PIPESTATUS[0]}" restart_equivalence
   else
     echo "real EA not found: $ea"; result 1 scenarios
   fi

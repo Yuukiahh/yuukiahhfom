@@ -1142,6 +1142,145 @@ int scnTesterIsolation(const RunOptions& base, const std::string& outDir) {
   return fails ? 1 : 0;
 }
 
+// ====================================================================================
+// fixed_target_tp_repair (review finding BRK-1): Fixed-Target exit, every market fill slips by
+// 0.30, and every SLTP request is rejected until 60 s after the fill - the one-shot TP
+// correction at entry fails. The EA must keep the TP at fill + 3R (1R from the real fill) and set it
+// as soon as the broker accepts modifications again.
+int scnFixedTargetTpRepair(const RunOptions& base, const std::string& outDir) {
+  Scenario s("fixed_target_tp_repair", base, outDir, true, "edge", 11, "2021.01.04", 120);
+  s.opt.cfg.slippage = 0.30;
+  s.input("InpExitMode", "1");
+  if (!s.start()) return s.finish();
+  Terminal& t = s.T();
+  const double tick = t.cfg.sym.tickSize > 0 ? t.cfg.sym.tickSize : t.cfg.sym.point;
+  Fault f;
+  std::string err;
+  ParseFault("sltp_reject:retcodes=10016/10004", f, err);
+  t.cfg.faults.push_back(f);
+  const size_t fi = t.cfg.faults.size() - 1;
+  std::set<ulong> seen;
+  bool done = false;
+  for (int attempt = 1; attempt <= 5 && !done; attempt++) {
+    t.cfg.faults[fi].fromMsc = INT64_MIN;
+    t.cfg.faults[fi].toMsc = INT64_MAX;
+    const Position* np = nullptr;
+    s.runUntil(s.S.endMsc(), [&](Terminal& tt) {
+      for (const Position& p : tt.positions)
+        if (p.magic == s.magic && !seen.count(p.ticket)) {
+          np = &p;
+          return true;
+        }
+      return false;
+    });
+    if (!np) break;
+    const ulong tk = np->ticket;
+    seen.insert(tk);
+    const int dir = np->type == POSITION_TYPE_BUY ? 1 : -1;
+    const double fill = np->priceOpen, sl0 = np->sl, tp0 = np->tp;
+    const double want = std::round((fill + dir * 3.0 * std::fabs(fill - sl0)) / tick) * tick;
+    const int64_t t0 = t.nowMsc;
+    t.cfg.faults[fi].toMsc = t0 + 60 * 1000;
+    s.info("attempt " + std::to_string(attempt) + ": position #" + std::to_string(tk) + " fill " + std::to_string(fill) +
+           " sl " + std::to_string(sl0) + " tp " + std::to_string(tp0) + ", target from the fill " + std::to_string(want) +
+           "; SLTP rejected until fill + 60 s");
+    const std::string tks = "ticket=" + std::to_string(tk);
+    // wait for the correction (or the end of the position)
+    s.runUntil(std::min(s.S.endMsc(), t0 + 2 * HOUR), [&](Terminal&) {
+      const Position* p = s.eaPosition(tk);
+      return p == nullptr || std::fabs(p->tp - want) <= tick * 1.01;
+    });
+    const Position* p = s.eaPosition(tk);
+    if (!p) {
+      s.info("attempt " + std::to_string(attempt) + " inconclusive: position closed before the TP was corrected (" +
+             std::to_string(s.countEvents("TP_REACHED_CLOSE", INT64_MIN, tks)) + " TP_REACHED_CLOSE)");
+      continue;
+    }
+    done = true;
+    s.check(std::fabs(tp0 - want) > tick * 1.01, "fill differs from the request: TP of the order is not the target",
+            "tp " + std::to_string(tp0) + " target " + std::to_string(want));
+    s.check(s.countEvents("TP_CORRECT_REJECT", INT64_MIN, tks) >= 1, "events.csv: TP_CORRECT_REJECT while rejected");
+    int okEv = 0;
+    for (const Ev& e : s.events())
+      if (e.code == "TP_CORRECTED" && e.detail.find(tks) != std::string::npos && e.ts * 1000 >= t0 + 60 * 1000 - 1000) okEv++;
+    s.check(okEv >= 1, "events.csv: TP_CORRECTED after the rejection window", std::to_string(okEv));
+    s.check(std::fabs(p->tp - want) <= tick * 1.01, "broker TP = fill + 3R from the real fill",
+            "tp " + std::to_string(p->tp) + " target " + std::to_string(want));
+    s.check(std::fabs(p->sl - sl0) < tick * 0.5 || dir * (p->sl - sl0) > 0, "broker SL kept (or improved) by the TP repair");
+  }
+  s.check(done, "a position whose TP correction was rejected at entry occurs and stays open until the repair");
+  s.commonChecks();
+  return s.finish();
+}
+
+// ====================================================================================
+// trades_cap_state_lost (review findings PERS-4 / BRK-3): InpMaxTradesPerDay = 1, state.bin and
+// state.mir lost after the first trade of a day. The trade counter of the day must come from the
+// broker history: no second entry on that day.
+int scnTradesCapStateLost(const RunOptions& base, const std::string& outDir) {
+  Scenario s("trades_cap_state_lost", base, outDir, true, "edge", 7, "2021.01.04", 90);
+  s.input("InpMaxTradesPerDay", "1");
+  if (!s.start()) return s.finish();
+  Terminal& t = s.T();
+  // the first EA trade that opens and closes on the same day, with >= 6 h of that day left: the
+  // position limit no longer blocks a second entry, only the trade counter does
+  ulong ticket = 0;
+  int64_t day = 0;
+  for (int attempt = 0; attempt < 20 && ticket == 0; attempt++) {
+    ulong tk = 0;
+    s.runUntil(s.S.endMsc(), [&](Terminal& tt) {
+      for (const Position& p : tt.positions)
+        if (p.magic == s.magic) {
+          tk = p.ticket;
+          return true;
+        }
+      return false;
+    });
+    if (!tk) break;
+    const int64_t d0 = (t.nowMsc / 1000) / 86400;
+    s.runUntil(s.S.endMsc(), [&](Terminal&) { return s.eaPosition(tk) == nullptr; });
+    const int64_t d1 = (t.nowMsc / 1000) / 86400;
+    if (d0 == d1 && (d1 + 1) * 86400 * 1000 - t.nowMsc >= 6 * HOUR) {
+      ticket = tk;
+      day = d0;
+    }
+  }
+  s.check(ticket != 0, "an EA trade opens and closes early on the same day", ticket ? "#" + std::to_string(ticket) : "none");
+  if (!ticket) return s.finish();
+  const int64_t dayEndMsc = (day + 1) * 86400 * 1000;
+  std::string folder = s.folder();
+  int64_t r = s.eaNow();
+  bool removed = false;
+  s.check(s.S.restart(2 * MIN, false, [&] {
+            removed = unlink((folder + "/state.bin").c_str()) == 0;
+            removed = (unlink((folder + "/state.mir").c_str()) == 0) && removed;
+          }),
+          "EA restarts after state.bin + state.mir were deleted");
+  s.check(removed, "state.bin and state.mir existed and were deleted");
+  s.check(s.countEvents("STATE_NEW", r) + s.countEvents("STATE_RESET", r) >= 1, "events.csv: fresh state after the restart");
+  s.runUntil(std::min(s.S.endMsc(), dayEndMsc - 1), [&](Terminal&) { return false; }, 10 * MIN);
+  std::string tr;
+  for (const Ev& e : s.events())
+    if (e.code == "NEW_DAY" && e.ts >= r) {
+      tr = detailValue(e.detail, "trades");
+      break;
+    }
+  s.check(tr == "1", "events.csv: NEW_DAY after the restart counts the trade of the day from the broker history",
+          "trades=" + tr);
+  int entries = 0;
+  for (const Deal& d : t.deals)
+    if (d.magic == s.magic && d.entry == DEAL_ENTRY_IN && d.msc / 1000 / 86400 == day) entries++;
+  Csv sig;
+  int capped = 0;
+  if (readCsv(folder + "/signals.csv", sig))
+    for (size_t i = 0; i < sig.rows.size(); i++)
+      if (atoll(sig.get(i, "ts").c_str()) >= r && sig.get(i, "reason") == "MAX_TRADES_DAY") capped++;
+  s.info("signals rejected with MAX_TRADES_DAY after the restart on that day: " + std::to_string(capped));
+  s.check(entries == 1, "exactly one EA entry on that day", std::to_string(entries));
+  s.commonChecks();
+  return s.finish();
+}
+
 struct Entry {
   const char* name;
   int (*fn)(const RunOptions&, const std::string&);
@@ -1156,6 +1295,8 @@ const Entry kScenarios[] = {
     {"eur_account", scnEurAccount},
     {"loss_lock_persist", scnLossLockPersist},
     {"tester_isolation", scnTesterIsolation},
+    {"fixed_target_tp_repair", scnFixedTargetTpRepair},
+    {"trades_cap_state_lost", scnTradesCapStateLost},
 };
 
 }  // namespace

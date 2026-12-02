@@ -59,7 +59,7 @@ Run `$B --help` for the complete list. Most important:
 | `--out DIR` | reports (default `mt5sim_runs/<cmd>_<timestamp>`); `--root DIR` simulated installation (default `<out>/sim`), `--clean-root` |
 | `--input K=V`, `--set FILE` | input overrides (`.set` format `K=V[\|\|...]`); an unknown input name is an error (exit 1) |
 | `--warmup-days N` | tick history before `--from` (bars/ticks visible to the EA; default 30 backtest, 200 live) |
-| `--restart-every-days N`, `--restart-at T`, `--downtime-min N`, `--kill-restart` | live restarts (broker keeps executing SL/TP during the downtime; `--kill-restart` = no OnDeinit) |
+| `--restart-every-days N`, `--restart-at T`, `--downtime-min N`, `--kill-restart`, `--stale-restart` | live restarts (broker keeps executing SL/TP during the downtime; `--kill-restart` = no OnDeinit; `--stale-restart` = OnInit and the first timer event still see the cached quote from before the downtime, as when MT5 starts before it has reconnected) |
 | `--currency EUR --rate 1.10` | account currency and its USD price (needed for any non-USD account) |
 | `--hedging` / `--netting`, `--deposit`, `--leverage`, `--commission` (per lot round turn, half per side), `--stop-out` | account |
 | `--symbol`, `--digits`, `--tick-size`, `--contract-size`, `--volume-min/step/max/limit`, `--stops-level`, `--freeze-level`, `--filling`, `--trade-mode`, `--sessions`, `--swap-long/short` | symbol |
@@ -139,6 +139,15 @@ tick, also during downtimes), observation ids are unique in `observations.csv` a
 | `eur_account` | backtest EUR (rate 1.25), deposit 100000, edge seed 3, 120 d | first trade stopped at its initial SL: realized loss incl. commission / (equity at open x InpRiskPercent) in [0.85, 1.10]; `run_info.csv` account_currency EUR |
 | `loss_lock_persist` | live, edge seed 7, 150 d | price gap of >= 6R against an EA position (SL filled at the gap) -> `LOCK_DAY`; restart; for the rest of the day no EA entries, every VALID signal rejected `LOCK_DAY`, Comment shows `Sperre: Tag` (sampled every minute) |
 | `tester_isolation` | 2 backtests on the same installation, edge seed 3, 2021.01.04-02.15, `InpRunTag=ISO`, `InpHoldoutStart` = middle | each run creates its own `GMLT/ISO_<nonce>` folder, run 2 starts with `dataset=0`, identical trades/profit, one `GML_Reports` folder per run, nothing in the live sandbox |
+| `fixed_target_tp_repair` | live, edge seed 11, 120 d, `InpExitMode=1`, every market fill slips 0.30 | SLTP requests rejected until 60 s after the fill, so the one-shot TP correction at entry fails (`TP_CORRECT_REJECT`) -> after the window `TP_CORRECTED`, broker TP = fill + 3R measured from the real fill, SL kept |
+| `trades_cap_state_lost` | live, edge seed 7, 90 d, `InpMaxTradesPerDay=1` | first trade that opens and closes early on one day; `state.bin` + `state.mir` deleted during a 2 min restart -> `NEW_DAY ... trades=1` from the broker history, exactly one EA entry on that day |
+
+Restart equivalence (real EA, `tests/restart_equivalence.py <binary> <dir>`, also run by
+`tests/run_tests.sh --scenarios`): a live run without restarts and the same run with killed restarts
+every 5 days, 3 h downtime and `--stale-restart` must produce the same observations (id, entry,
+stop, exit, net R, exit reason, stage) and the same VALID signals; one-entry-per-breakout (spec 2.3
+rule 8) must hold in both runs and in a first-install run with a 150-day bootstrap whose replay is
+still running while new live bars arrive; no duplicate observation ids or `executions.csv` rows.
 
 (*) `corrupt_model` overrides (documented, the scenario tests model persistence, not learning):
 `InpMinTrainObs=100 InpUpdateEveryObs=10 InpMinTrainSamples=40 InpGateMinSignals=20
