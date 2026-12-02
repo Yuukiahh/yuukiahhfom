@@ -1,9 +1,11 @@
 # XAU Adaptive Scalper – Anleitung (MetaTrader 5, XAUUSD)
 
 > **Ehrlich vorweg:** Kein Bot macht „die ganze Zeit Profit“. Auch dieser nicht.
-> Der Bot ist so gebaut, dass er **nur dann echtes Geld riskiert, wenn seine Strategie
-> nach Kosten nachweisbar einen Vorteil hat**, und dass Verluste klein und begrenzt bleiben.
-> Teste ihn zuerst mehrere Wochen auf deinem **Demo-Konto**.
+> Ich habe alle Strategien des Bots auf **echten Gold-Kursdaten von 2024 bis 2026** nachgerechnet
+> (Abschnitt 6). Ergebnis: **Nach Spread und Kommission hat keine davon Geld verdient.**
+> Deshalb ist der Bot so eingestellt, dass er **nur dann live handelt, wenn eine Strategie
+> nach Kosten nachweisbar einen Vorteil zeigt**. Bis dahin lernt er nur mit Schatten-Trades und riskiert nichts.
+> Teste ihn ausschließlich auf deinem **Demo-Konto**.
 
 ---
 
@@ -55,11 +57,13 @@ Wird Gold wilder, werden die Stops automatisch weiter und die Lotgröße kleiner
    So passt sich der Bot an, wenn sich der Markt ändert.
 3. **Skeptische Bewertung:** Der Bot glaubt keiner Glückssträhne. Er rechnet mit einer **vorsichtigen Untergrenze**
    (Durchschnitt minus Unsicherheit) und startet mit der Annahme, dass eine Strategie leicht verliert.
-4. **Freigabe:** Live handelt nur die beste Variante, die **mindestens 40 Schatten-Trades** hat
-   **und** deren vorsichtige Schätzung über 0 liegt. Hat keine Variante einen Vorteil, handelt der Bot nicht mit vollem Risiko.
-5. **Lernphase:** Solange noch keine Variante freigegeben ist, handelt der Bot die vielversprechendste Variante
-   mit dem **Mindest-Lot (0,01)**. Das sind ca. 1–3 $ Risiko pro Trade. So siehst du sofort, dass er arbeitet,
-   und er lernt, wie sich echte Ausführungen von Schatten-Trades unterscheiden.
+4. **Freigabe:** Live handelt nur die beste Variante, die **mindestens 100 Schatten-Trades** hat (davon genug aus der
+   jüngsten Zeit) **und** deren vorsichtige Schätzung über +0,02 R liegt. Hat keine Variante einen Vorteil,
+   **handelt der Bot gar nicht live**. Er schaut dann nur zu und lernt weiter. Das ist Absicht und kein Fehler.
+5. **Lernphase mit Mindest-Lot (optional, Standard: aus):** Wer auf Demo trotzdem echte Orders sehen will,
+   stellt *Lernphase: mit Mindest-Lot live handeln* = true. Dann handelt der Bot die beste Variante,
+   die **nicht schon nachweisbar verliert**, mit **0,01 Lot**, höchstens **3 Trades pro Tag**.
+   Das kostet laut Backtest langsam Geld (Abschnitt 6), zeigt dir aber, wie echte Ausführungen aussehen.
 6. **Sitzungs-Filter:** Der Bot lernt auch, zu welcher Tageszeit (Asien, London, New York …) eine Familie verliert,
    und sperrt diese Zeiten.
 7. **Ausführungs-Abgleich:** Live-Trades werden mit den passenden Schatten-Trades verglichen.
@@ -68,6 +72,8 @@ Wird Gold wilder, werden die Stops automatisch weiter und die Lotgröße kleiner
    und nach einem Neustart wieder geladen.
 9. **Größere Sicherheit, größere Position:** Je sicherer der Vorteil statistisch ist, desto näher geht die Lotgröße
    an die vollen 0,5 % Risiko (mindestens 25 % davon).
+10. **Flat vor News und Tageswechsel:** Offene Trades der Lern-Strategien werden 2 Minuten vor wichtigen USD-News
+    und 5 Minuten vor dem Tageswechsel (17 Uhr New York) geschlossen. Die Schatten-Trades auch, damit beides vergleichbar bleibt.
 
 ### News-Straddle (Video-Modus, optional)
 
@@ -111,18 +117,24 @@ als der ganze geplante Gewinn. Nur auf Demo testen.
 
 ### Empfohlene Profile
 
-| Einstellung | **Sicher (Standard)** | **Demo aktiv** | **Video-Modus (nur Demo!)** |
-|---|---|---|---|
-| Risiko pro Trade in % | 0.5 | 0.5 | 0.5 |
-| Live nur Strategien mit nachgewiesenem Vorteil | true | **false** | true |
-| Während der Lernphase mit Mindest-Lot handeln | true | – | true |
-| News-Straddle an | false | false | **true** |
-| Risiko pro News-Trade in % | – | – | 0.25 |
+| Einstellung | **Sicher (Standard)** | **Lernphase sichtbar** (Demo) | **Video-Modus** (Demo) | **Ohne Sperre** (Demo-Experiment) |
+|---|---|---|---|---|
+| Risiko pro Trade in % | 0.5 | 0.5 | 0.5 | 0.5 |
+| Live nur Strategien mit nachgewiesenem Vorteil | true | true | true | **false** |
+| Lernphase: mit Mindest-Lot live handeln | false | **true** | false | – |
+| Lernphase: max. Mindest-Lot-Trades pro Tag | – | 3 | – | – |
+| News-Straddle an | false | false | **true** | false |
+| Risiko pro News-Trade in % | – | – | 0.25 | – |
 
-- **Sicher:** Der Bot lernt erst, handelt in der Lernphase nur 0,01 Lot und erst mit nachgewiesenem Vorteil voll.
-- **Demo aktiv:** Der Bot handelt sofort die aktuell beste Variante mit vollem Risiko, auch ohne Nachweis.
-  Gut, um auf Demo schnell viel zu sehen. **Nicht für Echtgeld.**
+Was du laut Backtest (2024–2026, Abschnitt 6) erwarten kannst:
+- **Sicher:** Der Bot handelt fast nie live, solange keine Strategie einen Vorteil zeigt. Im Backtest blieb das Konto
+  fast unverändert (0 bis −0,4 % in knapp 3 Jahren). Du siehst im Panel, wie er lernt.
+- **Lernphase sichtbar:** Du siehst echte 0,01-Lot-Trades. Im Backtest (ohne Tageslimit) kostete das 3–8 % pro Jahr.
+  Mit max. 3 Trades pro Tag weniger, aber es bleibt ein Verlust.
 - **Video-Modus:** zusätzlich der News-Straddle wie im Video, aber mit 0,25 % statt 5 % Risiko.
+  Der News-Straddle ist **nicht** backtestbar (es fehlen echte Tick- und Slippage-Daten aus News-Sekunden).
+- **Ohne Sperre:** Der Bot handelt die gerade beste Strategie mit vollem Risiko, auch ohne Nachweis.
+  Im Backtest: −19 bis −28 %, der 10-%-Not-Stopp kam nach 3–11 Monaten. **Nur als Experiment auf Demo.**
 
 ### Alle Eingaben erklärt
 
@@ -134,8 +146,10 @@ als der ganze geplante Gewinn. Nur auf Demo testen.
 - *Tagesgewinn-Ziel in %* (0 = aus): optional nach X % Gewinn für heute aufhören.
 - *Not-Stopp: Drawdown vom Höchststand in %* (10): fällt das Konto 10 % unter seinen Höchststand, stoppt der Bot komplett.
   Zum Weitermachen musst du *Not-Stopp beim Start zurücksetzen* = true setzen. Das ist bewusst so, damit du erst nachschaust, was los ist.
+  Das Zurücksetzen wirkt **einmal**. Stell die Einstellung danach wieder auf false.
 - *Max. Live-Trades pro Tag* (20), *Verluste in Folge bis zur Pause* (5), *Pause nach Verlustserie* (120 Min.).
-  Nach 3 Verlusten in Folge halbiert der Bot automatisch das Risiko (**keine Martingale**, niemals).
+  Nach 3 Verlusten in Folge halbiert der Bot automatisch das Risiko bis zum nächsten Tag (**keine Martingale**, niemals).
+  Verlustserie und Pause bleiben auch nach einem Neustart von MT5 erhalten.
 - *Risiko im Drawdown automatisch senken* (true): je tiefer das Konto unter dem Höchststand ist, desto kleiner die Lots.
 - *Kommission/Lot hin+zurück* (−1 = automatisch): der Bot misst die echte Kommission deines Kontos selbst.
   Bis dahin rechnet er mit 7 $ pro Lot.
@@ -148,7 +162,8 @@ als der ganze geplante Gewinn. Nur auf Demo testen.
   bei zu großem Spread wird nicht eingestiegen.
 - *Minimaler Stop-Loss-Abstand* (0.80 $).
 - *Max. Order-Anfragen pro Tag* (1500): Broker sperren Konten, die zu viele Anfragen schicken („Hyperaktivität“, oft ab 2000/Tag).
-  Ist das Limit erreicht, werden keine neuen Pending-Orders mehr gelegt. Schließen und Stop-Loss setzen gehen immer.
+  Ist das Limit erreicht, werden keine neuen Trades mehr eröffnet und wartende Pending-Orders gelöscht.
+  Schließen und Stop-Loss setzen gehen immer. Ist *Algo Trading* aus, schickt der Bot gar keine Anfragen.
 - *Magic Number*: nur ändern, wenn du den Bot auf mehreren Charts gleichzeitig laufen lässt (dann jeder Chart eine andere Zahl).
 
 **Handelszeiten (GMT):** Standard 07–20 Uhr GMT (London + New York, wo Gold am liquidesten ist).
@@ -157,35 +172,41 @@ Um den Tageswechsel (17 Uhr New York) wird pausiert, weil die Spreads dort explo
 
 **News-Filter:** Standard: 15 Minuten vor und nach wichtigen USD-News nicht handeln (außer der News-Straddle).
 
-**Lern-Engine:** *Min. Schatten-Trades* (40), *Vorsichts-Faktor* (0.75), *Halbwertszeit* (10 Tage).
-Höherer Vorsichts-Faktor bedeutet weniger, aber besser abgesicherte Live-Trades.
+**Lern-Engine:** *Min. Schatten-Trades* (100), *Min. Vorteil* (0.02 R), *Vorsichts-Faktor* (1.5), *Halbwertszeit* (10 Tage).
+Höherer Vorsichts-Faktor bedeutet weniger, aber besser abgesicherte Live-Trades. Die strengen Werte sind Absicht:
+Der Bot prüft 8 Strategien gleichzeitig und immer wieder. Mit lockeren Werten gibt er sonst irgendwann
+eine Strategie frei, die nur Glück hatte.
+*Lernphase: mit Mindest-Lot live handeln* (false) und *max. Mindest-Lot-Trades pro Tag* (3): siehe Profile oben.
 *Gelerntes beim Start löschen* setzt alles zurück.
 
-**Strategien:** Familien einzeln an/aus. *Multiplikator für alle Stops* (1.0) macht alle Abstände größer oder kleiner.
+**Strategien:** Familien einzeln an/aus. *Multiplikator für alle Stops* (2.0) macht alle Abstände größer oder kleiner.
+Größere Stops bedeuten: Spread und Kommission sind ein kleinerer Teil vom Risiko. Im Backtest hat 2.0 den Verlust pro Trade
+etwa halbiert (aber nicht ins Plus gedreht).
 
 ---
 
 ## 5. Das Info-Panel lesen
 
 ```
-XAU Adaptive Scalper v1.10   [DEMO]  Hedging
-Status : LERNPHASE: SQZ15 mit Mindest-Lot
-Konto  : Equity 3012.40   Heute +12.40 (+0.41%)
-Risiko : Mindest-Lot (Lernphase)   DD 0.0% (Stopp 10.0%)
+XAU Adaptive Scalper v1.20   [DEMO]  Hedging
+Status : LERNT (64/100 Schatten-Trades) - noch kein Live-Handel
+Konto  : Equity 3000.00   Heute +0.00 (+0.00%)
+Risiko : 0.50%/Trade x1.00   DD 0.0% (Stopp 10.0%)
 Markt  : Spread 0.18 (Schnitt 0.17)  ATR(M1) 1.85  Trend AUF
 Zeit   : GMT 13:42 (Server GMT+2)  NY-Open 12-15
-Heute  : 4/20 Trades  37/1500 Anfragen
+Heute  : 0/20 Trades  0/1500 Anfragen
 News   : 15:30 Nonfarm Payrolls (108m)
 Straddle: aus  0 Trades  Netto +0.00
-Live   : 4 Trades  3 Gew.  Netto +12.40  avg +0.31R
-Kosten : Komm. 7.00/Lot (gemessen)  Ausfuehrung -0.04R
+Live   : 0 Trades  0 Gew.  Netto +0.00  avg +0.00R
+Kosten : Komm. 7.00/Lot (Annahme)  Ausfuehrung -0.00R
 Strategie     n    E[R]   Score  Status
-SQZ15         31  +0.06  -0.07  LIVE (Mindest-Lot)
+SQZ15         41  -0.14  -0.31  lernt
+PB-R          64  -0.08  -0.25  lernt
 ...
 ```
 
 - **n** = Anzahl Schatten-Trades. **E[R]** = vorsichtig geschätzter Durchschnitt pro Trade in R.
-  **Score** = untere Sicherheitsgrenze. Erst Score > 0 (bei n ≥ 40) bedeutet „bereit“.
+  **Score** = untere Sicherheitsgrenze. Erst Score ≥ +0,02 (bei n ≥ 100) bedeutet „bereit“.
 - Status-Wörter:
   - **lernt**: zu wenige Daten.
   - **kein Vorteil**: verliert nach Kosten, wird nicht gehandelt.
@@ -195,7 +216,39 @@ SQZ15         31  +0.06  -0.07  LIVE (Mindest-Lot)
 
 ---
 
-## 6. Vortraining im Strategietester (empfohlen)
+## 6. Was der Backtest gezeigt hat (ehrlich)
+
+Ich habe die Regeln des Bots in Python nachgebaut und auf **echten Gold-Kursdaten** laufen lassen:
+993.148 M1-Kerzen mit Bid und Ask von Dukascopy, **01.01.2024 bis 19.10.2026**.
+Gerechnet wurde mit drei Kosten-Szenarien (Raw/ECN-Konto, Standard-Konto, Dukascopy-Spreads),
+jeweils mit 7 $ Kommission pro Lot und 0,05 $ Slippage.
+
+**Ergebnisse:**
+- **Keine der 8 Strategien hat nach Kosten Geld verdient.** Nicht in 2024, nicht in 2025, nicht in 2026,
+  in keinem Kosten-Szenario. Der Durchschnitt pro Trade lag zwischen −0,07 R und −0,66 R.
+- **Auch vor Kosten gibt es keinen messbaren Vorteil.** Zur Kontrolle lief derselbe Test auf einem
+  Zufallskurs mit gleicher Volatilität. Die Ergebnisse waren fast gleich. Die Einstiege sind also nicht besser als Zufall,
+  und Spread + Kommission (0,1–0,5 R pro Trade) machen daraus einen Verlust.
+- **Die Lern-Sperre schützt das Konto.** Sie hat in fast 3 Jahren praktisch keine Strategie freigegeben.
+  Ohne Lernphase-Trades blieb das Konto fast unverändert (0 bis −0,4 %).
+- **Ohne Sperre** (jede Strategie sofort live): −19 bis −28 %, der 10-%-Not-Stopp kam nach 3–11 Monaten.
+- **Größere Stops** (Multiplikator 2.0) halbieren den Verlust pro Trade, weil die Kosten einen kleineren Anteil haben.
+  Ins Plus dreht das nichts. Deshalb steht der Multiplikator jetzt auf 2.0.
+
+**Grenzen des Tests:** M1-Kerzen statt Ticks (die Tick-Impuls-Strategien sind nur angenähert);
+der Datenfeed ist nicht dein Broker; News-Straddle nicht getestet. Gold war 2024–2026 ein starker Bullenmarkt
+(2000 → 5600 $). Echte Konten haben eher mehr Kosten als im Test (Slippage, Spread-Sprünge).
+
+<!--EDGE-->
+
+**Was das für dich heißt:** Erwarte **keinen** Dauerprofit. Mit den Standard-Einstellungen beobachtet der Bot,
+lernt mit Schatten-Trades und handelt erst, wenn sich eine Strategie auf deinem Konto nachweislich lohnt.
+Wenn sich der Markt ändert und eine Strategie wirklich einen Vorteil bekommt, merkt der Bot das und gibt sie frei.
+Das ist mit „der Bot wird immer besser“ realistisch gemeint.
+
+---
+
+## 7. Vortraining im Strategietester (optional)
 
 Damit der Bot nicht wochenlang live lernen muss:
 
@@ -204,7 +257,10 @@ Damit der Bot nicht wochenlang live lernen muss:
 3. Modell: **„Jeder Tick basierend auf echten Ticks“**. Andere Modelle sind für einen Scalper wertlos.
 4. Eingaben: **Tester: Lerndatei laden+speichern = true**.
 5. Start. Nach dem Test liegt das Gelernte in `Common\Files` und wird vom Live-Bot automatisch geladen
-   (es wird beim Laden um höchstens 3 Tage „gealtert“).
+   (es wird beim Laden um höchstens 3 Tage „gealtert“). Die gemessene Ausführungsqualität und Kommission
+   werden aus dem Tester nicht übernommen, die misst der Bot live selbst.
+6. Ein Test, der **vor** dem Zeitraum einer vorhandenen Lerndatei beginnt, benutzt diese Datei nicht
+   (sonst wüsste der Bot im Test schon, was „in der Zukunft“ passiert).
 
 **Hinweise:**
 - Im Tester gibt es keinen Wirtschaftskalender. Der Bot nimmt dort vereinfacht jeden Donnerstag (Arbeitslosenzahlen)
@@ -213,7 +269,7 @@ Damit der Bot nicht wochenlang live lernen muss:
 
 ---
 
-## 7. Broker, Konto und Kosten
+## 8. Broker, Konto und Kosten
 
 - **Konto-Typ:** Für Scalping einen **Raw/ECN-Account** nehmen (Spread Gold ca. 0,10–0,20 $ + ca. 7 $ Kommission pro Lot).
   Auf Standard-Konten (Spread 0,25–0,40 $) ist es für einen Scalper viel schwerer, nach Kosten zu verdienen.
@@ -225,7 +281,7 @@ Damit der Bot nicht wochenlang live lernen muss:
 
 ---
 
-## 8. Dateien des Bots
+## 9. Dateien des Bots
 
 Alle liegen in `…\Terminal\Common\Files\` (in MT5: Datei → Dateiordner öffnen → zwei Ebenen hoch → `Common\Files`):
 
@@ -236,16 +292,22 @@ Tagesstart-Kapital, Höchststand und Not-Stopp merkt sich MT5 unter *Extras → 
 
 ---
 
-## 9. Häufige Fragen
+## 10. Häufige Fragen
 
 **Der Bot handelt nicht.**
-Schau ins Panel, Zeile „Status“. Häufig sind es: außerhalb der Handelszeit, Spread zu hoch, News-Pause,
-Algo-Trading ist AUS, Echtgeld-Konto gesperrt. In der Lernphase dauert es etwas,
-bis die ersten 10 Schatten-Trades einer Variante da sind.
+Mit den Standard-Einstellungen ist das **der Normalfall**: Er handelt erst live, wenn eine Strategie nach mindestens
+100 Schatten-Trades nach Kosten einen Vorteil zeigt (siehe Abschnitt 6). Im Panel siehst du, wie weit er ist.
+Andere Gründe stehen in der Zeile „Status“: außerhalb der Handelszeit, Spread zu hoch, News-Pause,
+Algo-Trading ist AUS, Echtgeld-Konto gesperrt. Wer auf Demo trotzdem Trades sehen will: Profil „Lernphase sichtbar“.
 
 **Er macht Verluste.**
-Das ist normal und gehört dazu. Wichtig ist, dass Verluste klein bleiben (ca. 0,5 % pro Trade, max. 2 % pro Tag).
+Einzelne Verluste gehören dazu. Wichtig ist, dass sie klein bleiben (ca. 0,5 % pro Trade, max. 2 % pro Tag).
 Bewerte den Bot frühestens nach **100+ Trades bzw. 4–8 Wochen**, nicht nach einem Tag.
+Verliert er über so viele Trades weiter, bestätigt das den Backtest: Dann bitte nicht auf Echtgeld wechseln.
+
+**Kann ich den Bot auf meinem Echtgeld-Konto laufen lassen?**
+Ich rate davon ab. Der Backtest hat keine profitable Strategie gefunden.
+Ohne *Auf Echtgeld-Konto handeln erlauben* = true handelt der Bot dort ohnehin nicht.
 
 **Kann ich das Risiko auf 5 % stellen wie im Video?**
 Technisch maximal 5 %. Mit 5 % pro Trade reichen 10 Verlust-Trades für −40 %. Das kommt beim Scalping regelmäßig vor.
@@ -256,7 +318,7 @@ Schick mir den Text aus dem Reiter „Fehler“ im MetaEditor (Zeilennummer + Me
 
 ---
 
-## 10. Risikohinweis
+## 11. Risikohinweis
 
 Trading mit Hebel kann zum Totalverlust führen.
 Dieser Bot ist ein Werkzeug und keine Gewinngarantie, und vergangene Ergebnisse sagen nichts über die Zukunft.
