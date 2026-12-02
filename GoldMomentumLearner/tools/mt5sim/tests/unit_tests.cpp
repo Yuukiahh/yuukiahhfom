@@ -503,6 +503,13 @@ static void test_copyrates_by_time() {
   CHECK(CopyTicks("XAUUSD.r", tk, COPY_TICKS_INFO, (ulong)0, 2) == 2);
   CHECK(tk[0].time_msc == ms("2021.01.05 10:07:00") && tk[1].time_msc == ms("2021.01.05 10:12:00"));
   CHECK(CopyTicks("XAUUSD.r", tk, COPY_TICKS_INFO, (ulong)ms("2021.01.05 10:12:00") + 1, 1) == 0);
+  // scenario hook copyTicksTimeout: no tick, ERR_HISTORY_TIMEOUT; CopyTicksRange unaffected
+  f.T->copyTicksTimeout = true;
+  ResetLastError();
+  CHECK(CopyTicks("XAUUSD.r", tk, COPY_TICKS_INFO, (ulong)ms("2021.01.05 10:01:00"), 1) == 0);
+  CHECK(GetLastError() == ERR_HISTORY_TIMEOUT && tk.size() == 0);
+  CHECK(CopyTicksRange("XAUUSD.r", tk, COPY_TICKS_INFO, (ulong)ms("2021.01.05 10:04:59"), (ulong)0) == 4);
+  f.T->copyTicksTimeout = false;
 }
 
 // scenario hook staleM1BeforeSec: M1 series end before the cut (stale local history after a terminal

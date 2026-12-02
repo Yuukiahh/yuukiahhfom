@@ -209,7 +209,7 @@ Kontowährung, Timer, Neustarts mit Ausfallzeit und gezielte Fehlerinjektion.
 | Tester-Isolation | zwei Backtests in derselben Installation | eigener Ordner je Lauf, keine Live-Daten berührt, identische Ergebnisse |
 | Festes Ziel: TP-Korrektur abgelehnt | Fill mit Slippage, Broker lehnt die Korrektur ab | TP wird nachgeholt auf Fill + 3R |
 | Tageslimit nach Zustandsverlust | 1 Trade/Tag erlaubt, Zustand nach dem ersten Trade gelöscht | Zähler kommt aus der Broker-Historie, kein zweiter Trade |
-| Perioden-Referenz nach Neustart | Neustart in der Tagespause: mit offener Verlustposition und einem fremden EURUSD-Deal in der Pause; mit offener Verlustposition und einem Fill auf Gold zur Sitzungseröffnung, Rückkehr des EA 1–30 s später; mit Swap-Buchungsdeals auf Gold um 00:00. Der Fill zur Eröffnung wird auch mit Sitzungstabellen geprüft, die vor dem ersten echten Tick öffnen. Außerdem Bonus-Konto mit Verlust-Trade am selben Tag, danach Zustandsverlust und Neustart; dasselbe mit noch veralteter M1-Historie, auch mit erstem Tick in derselben Minute wie der Verlust | Referenz = Equity beim ersten Tick (fremder Deal, Eröffnungs-Fill und Buchungsdeals ändern nichts, keine Sperre); der realisierte Tagesverlust zählt nach Zustandsverlust weiter, trotz Bonus und auch bei veralteter Historie |
+| Perioden-Referenz nach Neustart | Neustart in der Tagespause: mit offener Verlustposition und einem fremden EURUSD-Deal in der Pause; mit offener Verlustposition und einem Fill auf Gold zur Sitzungseröffnung, Rückkehr des EA 1–30 s später; mit Swap-Buchungsdeals auf Gold um 00:00. Der Fill zur Eröffnung wird auch mit Sitzungstabellen geprüft, die vor dem ersten echten Tick öffnen. Außerdem Bonus-Konto mit Verlust-Trade am selben Tag, danach Zustandsverlust und Neustart; dasselbe mit noch veralteter M1-Historie, auch mit erstem Tick in derselben Minute wie der Verlust und zusätzlich ohne abrufbare Tick-Historie | Referenz = Equity beim ersten Tick (fremder Deal, Eröffnungs-Fill und Buchungsdeals ändern nichts, keine Sperre); der realisierte Tagesverlust zählt nach Zustandsverlust weiter, trotz Bonus und auch bei veralteter Historie |
 
 **Unabhängige Prüfungen.** Der EA wurde in mehreren Runden adversariell geprüft: mehrere Prüfer mit
 getrennten Schwerpunkten (Strategie, Ausstieg, Persistenz, Neustart, Numerik, MQL5-Vertrag); jeder
@@ -316,8 +316,8 @@ bleibt die Basisstrategie Standard. Zusätzlich sagt der Bericht, ob die empfohl
 
   Hatte das Symbol in der Periode vor der aktuellen Minute noch keinen Tick, zählen nur Deals vor
   dieser Minute. Ein Fill auf dem Eröffnungstick steckt schon in der Equity beim ersten Tick, wie
-  bei einem durchlaufenden EA. Nur wenn die Tick-Historie gerade nicht abrufbar ist, entscheidet
-  stattdessen die Handelssitzung laut Brokereinstellung. Diese kann früher öffnen als der erste
+  bei einem durchlaufenden EA. Nur wenn die Tick-Historie gerade nicht abrufbar ist und keinen Tick vor
+  dieser Minute liefert, entscheidet stattdessen die Handelssitzung laut Brokereinstellung. Diese kann früher öffnen als der erste
   echte Tick, z. B. bei einer 24-Stunden-Tabelle oder einer verspäteten Öffnung an Feiertagen. Die
   erste Minute einer Periode gilt nie als verpasst.
 

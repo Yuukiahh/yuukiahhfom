@@ -240,6 +240,9 @@ class Terminal {
   // scenario hook: M1 series only show bars opened before this time (local history not yet synced
   // after a terminal start); 0 = off
   int64_t staleM1BeforeSec = 0;
+  // scenario hook: CopyTicks returns no tick with ERR_HISTORY_TIMEOUT (tick history not yet synced after
+  // a terminal start); CopyTicksRange is unaffected
+  bool copyTicksTimeout = false;
   std::vector<Position> positions;
   std::vector<HistOrder> orders;
   std::vector<Deal> deals;

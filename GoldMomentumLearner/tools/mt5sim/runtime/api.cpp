@@ -729,6 +729,11 @@ int CopyTicks_impl(const string& sym, ArrRef<MqlTick> out, uint flags, ulong fro
   if (!symOk(sym)) return -1;
   Terminal& t = T();
   size_t lo = 0, hi = 0;
+  if (t.copyTicksTimeout) {  // scenario hook: tick history not available within the timeout
+    if (out.dynamic()) out.dyn_->resize(0, 0);
+    SetLastErr(ERR_HISTORY_TIMEOUT);
+    return 0;
+  }
   if (flags != COPY_TICKS_TRADE) {
     const size_t cnt = count == 0 ? 2000 : (size_t)count;
     const size_t end = std::min(t.idx, t.store.size());  // never deliver ticks that have not happened yet

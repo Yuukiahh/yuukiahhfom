@@ -1452,9 +1452,14 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
   //     An attempt counts only if the loss is the only own-symbol trade deal of the day before its minute
   //     (losing position opened on an earlier day): otherwise an earlier deal marks the day as missed even
   //     for an EA that ignores the current minute.
-  // B, C and C2 count an attempt only if the realized P/L of the day is a net loss of more than 1.05 and
-  // below the credit: otherwise the estimate is not above the equity and the EA correctly keeps the equity.
-  auto lossRestart = [&](const char* tag, bool staleM1, bool sameMin) {
+  // C3: as C2, but the tick history is not available at the restart (scenario hook
+  //     Terminal::copyTicksTimeout: CopyTicks returns no tick with ERR_HISTORY_TIMEOUT): the session table
+  //     decides that the current minute is not the first trading minute, so the loss still counts.
+  // B, C, C2 and C3 count an attempt only if the realized P/L of the day is a net loss of more than 1.05
+  // (otherwise the estimate equity - P/L is not above the equity + 1 and the EA correctly keeps the equity)
+  // and smaller than the credit (a loss >= credit puts even a balance-based estimate at or above the
+  // equity, so it does not test that the loss counts although credit > loss).
+  auto lossRestart = [&](const char* tag, bool staleM1, bool sameMin, bool noTicks) {
     for (int attempt = 1; attempt <= 60; attempt++) {
       const Deal* lossOut = nullptr;
       bool ok = s.runUntil(s.S.endMsc(), [&](Terminal& tt) {
@@ -1507,16 +1512,22 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
              ", realized P/L today " + std::to_string(pl) + ", balance " + std::to_string(t.balance) + " credit " +
              std::to_string(t.credit) + " equity " + std::to_string(t.equity) + "; state deleted, restart in " +
              (sameMin ? "20 s" : "2 min") +
-             (staleM1 ? ", local M1 history stale (newest bar before the day start)" : ""));
+             (staleM1 ? ", local M1 history stale (newest bar before the day start)" : "") +
+             (noTicks ? ", tick history not available (CopyTicks timeout)" : ""));
       bool removed = false;
       if (!s.S.restart(sameMin ? 20000 : 2 * MIN, false, [&] {
             removed = unlink((folder + "/state.bin").c_str()) == 0;
             removed = (unlink((folder + "/state.mir").c_str()) == 0) && removed;
             if (staleM1) t.staleM1BeforeSec = day * 86400;
-          }))
+            t.copyTicksTimeout = noTicks;
+          })) {
+        t.staleM1BeforeSec = 0;
+        t.copyTicksTimeout = false;
         return false;
+      }
       s.runUntil(s.S.endMsc(), [&](Terminal&) { return s.countEvents("NEW_DAY", r) > 0; }, MIN);
       t.staleM1BeforeSec = 0;
+      t.copyTicksTimeout = false;
       std::string eq, ref;
       int64_t evTs = 0;
       if (!removed || !newDayAfter(r, eq, ref, &evTs)) continue;
@@ -1536,12 +1547,14 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
     }
     return false;
   };
-  bool caseB = lossRestart("B", false, false);
+  bool caseB = lossRestart("B", false, false, false);
   s.check(caseB, "case B observed (losing EA trade, state lost the same day, credit account)");
-  bool caseC = lossRestart("C", true, false);
+  bool caseC = lossRestart("C", true, false, false);
   s.check(caseC, "case C observed (as B with stale local M1 history at the restart)");
-  bool caseC2 = lossRestart("C2", true, true);
+  bool caseC2 = lossRestart("C2", true, true, false);
   s.check(caseC2, "case C2 observed (as C, first tick in the same minute as the loss)");
+  bool caseC3 = lossRestart("C3", true, true, true);
+  s.check(caseC3, "case C3 observed (as C2, tick history not available: the session table decides)");
   // ---- E: broker bookkeeping deals on this symbol in the daily break (swap by reopening: OUT with the
   //         swap/P&L and IN, DEAL_REASON_ROLLOVER at 00:00), EA back at 00:30: no evidence of a missed
   //         day start (reference = equity at the first tick, no lock on the first tick)
