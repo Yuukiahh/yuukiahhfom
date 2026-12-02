@@ -70,7 +70,7 @@ enum ENUM_GML_VARIANT   { GML_VAR_BASELINE = 0, // Basisstrategie (kein Lernfilt
 input group "Allgemein"
 input long      InpMagic              = 5260517;      // Magic Number
 input ENUM_GML_EXIT_MODE InpExitMode  = GML_EXIT_TREND_RUNNER; // Exit-Modus
-input ENUM_GML_VARIANT   InpVariant   = GML_VAR_ADAPTIVE;      // Handelsvariante (Basis/Eingefroren/Adaptiv)
+input ENUM_GML_VARIANT   InpVariant   = GML_VAR_BASELINE;      // Handelsvariante (Basis/Eingefroren/Adaptiv)
 input bool      InpRequireGoldSymbol  = true;         // Nur Goldsymbole (XAU/GOLD) zulassen
 
 input group "Ausbruch / Signal"

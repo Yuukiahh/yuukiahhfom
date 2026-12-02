@@ -564,7 +564,8 @@ bool corruptFile(const std::string& path) {
 int scnCorruptModel(const RunOptions& base, const std::string& outDir) {
   Scenario s("corrupt_model", base, outDir, true, "edge", 7, "2021.01.04", 150);
   // documented overrides: a permissive gate so that models are accepted quickly (the scenario
-  // tests the persistence of models, not the learning)
+  // tests the persistence of models, not the learning); variant ADAPTIVE so the restored model trades
+  s.input("InpVariant", "2");
   s.input("InpMinTrainObs", "100");
   s.input("InpUpdateEveryObs", "10");
   s.input("InpMinTrainSamples", "40");
