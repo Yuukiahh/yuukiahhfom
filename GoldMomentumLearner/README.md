@@ -41,8 +41,9 @@
 | `docs/DESIGN_SPEC.md` | verbindliche technische Spezifikation (alle Regeln, Formeln, Dateiformate) |
 | `tester/` | `.set`-Dateien je Variante/Exit-Modus, `.ini`-Vorlage, `run_all_tests.ps1` (Windows), `README_TESTER.md` |
 | `tools/report/gml_report.py` | Auswertung der Testerläufe (Holdout, Varianten, Kosten, Bootstrap, Urteil) + Tests |
+| `tools/report/run_synth_eval.sh`, `synth_summary.py` | synthetische Auswertung mit der Emulation neu erzeugen, Übersichtstabelle |
 | `tools/mt5sim/` | MT5-Emulation (Übersetzer `.mq5` → C++, Broker-Simulation, Szenarien, Tests) |
-| `results/` | Berichte der synthetischen Auswertung aus dieser Umgebung |
+| `results/` | Berichte der synthetischen Auswertung aus dieser Umgebung (`results/README.md`) |
 
 ## 2. Installation
 
@@ -218,7 +219,41 @@ der korrigierten besteht (die letzten drei Szenarien und der Neustart-Vergleich 
 
 ## 10. Synthetische Auswertung
 
-<!-- RESULTS:SYNTH -->
+> Künstliche Kursreihen, keine echten Gold-Ticks. Diese Auswertung prüft die **Mechanik**, nicht die
+> Strategie. Ausführlich: `results/README.md`, vollständige Berichte: `results/synthetic/<welt>/report.md`.
+
+Aufbau: 3,5 Jahre (2022.06–2025.12) je Welt, Abschlusstest = letzte 30 % (ab 2024.11.12).
+Verglichen werden BASIS, EINGEFROREN und ADAPTIV für beide Exit-Modi, dazu Kostenstress.
+Bewertet wird mit `gml_report.py` nach den festen Kriterien (a)–(e) aus Abschnitt 11.
+Neu erzeugen: `tools/report/run_synth_eval.sh <ordner>`.
+
+| Welt | Bedeutung | Exit | BASIS R/Signal | ADAPTIV R/Signal | ADAPTIV nimmt | Kriterien (a–e) | Urteil |
+|---|---|---|---:|---:|---:|:---:|---|
+| Null, Seed 11 | keine Vorhersagbarkeit | TR / FT | -0.108 / -0.094 | -0.051 / -0.023 | 146 / 142 von 350 | a-cd- / a-cd- | kein Vorteil |
+| Null, Seed 12 | keine Vorhersagbarkeit | TR / FT | -0.106 / -0.115 | +0.012 / -0.014 | 77 / 15 von 383 | abcd- / abcd- | kein Vorteil |
+| Null, Seed 13 | keine Vorhersagbarkeit | TR / FT | -0.052 / -0.056 | = BASIS | alle 329 | --c-- / --c-- | kein Vorteil |
+| Stufen-Edge, Seed 7 | UND-Regel (eng **und** liquide Zeit) | TR / FT | -0.209 / -0.210 | -0.131 / -0.131 | 271 von 364 | abcd- / abcd- | kein Vorteil |
+| Glatter Edge, Seed 8 | linear lernbarer Effekt | TR / FT | -0.169 / -0.161 | **+0.083 / +0.067** | 68 / 66 von 361 | **abcde / abcde** | **robuster Vorteil** |
+| Glatter Edge, Seed 7 | linear lernbarer Effekt | TR / FT | -0.260 / -0.246 | = BASIS | alle 317 | --c-- / --c-- | kein Vorteil (kein Modell angenommen) |
+
+Was daraus folgt:
+
+* **Keine Fehlalarme:** In den drei Welten ohne Vorhersagbarkeit meldet keine der sechs Prüfungen
+  einen Vorteil. Bei Seed 12 hatte der EA ein Zufallsmodell angenommen, das (a)–(d) erfüllt, weil es
+  die verlierende Basisstrategie meist auslässt. Erst der Vergleich mit Zufallsfiltern gleicher Größe
+  (e) lehnt es ab. Dass das Gate im EA ein Modell annimmt, ist also noch kein Nachweis.
+* **Positivkontrolle bestanden:** Wenn es einen linear lernbaren Effekt gibt (Seed 8), findet der EA
+  ihn vor dem Abschlusstest und hält ihn dort. Mit Lernen werden aus -0,17 R +0,08 R je Signal, der
+  Drawdown fällt von 67 R auf 8 R. Das Tester-Konto steht bei +682 USD statt -1 232 USD
+  (10 000 USD Start, TR).
+* **Kein Automatismus:** Bei gleichem Effekt, aber anderem Kursverlauf (Seed 7), besteht kein
+  Kandidat die Prüfung. Meist scheitern sie an zu wenigen Trades im Prüfteil. Die UND-Regel der
+  Stufen-Welt bildet das lineare Modell nur unzureichend ab (Verbesserung, aber nicht besser als Zufall).
+* Die Basisstrategie verliert in allen künstlichen Welten nach Kosten. Das liegt an den künstlichen
+  Kursen und sagt nichts über echtes Gold.
+
+**Folgerung: Standard bleibt `InpVariant = BASIS`.** Das Prüfverfahren funktioniert in beide Richtungen.
+Ob Lernen auf echtem XAUUSD hilft und ob die Strategie dort profitabel ist, zeigt erst Abschnitt 11.
 
 ## 11. Echte Auswertung in MetaTrader 5
 
