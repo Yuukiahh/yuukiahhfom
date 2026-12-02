@@ -840,8 +840,9 @@ double RecentNeeded()
   {
    double hl  = MathMax(0.5, InpHalfLifeDays);
    double avg = 2.0 * (5.0 / 7.0) * hl / MathLog(2.0);
-   return(MathMin(MathCeil(MathMin(0.5 * InpMinShadowTrades, 0.8 * avg)),
-                  MathFloor(MathPow(0.5, 2.0 / hl) * avg)));
+   // at least 1, so the recent-count gate never turns into "sW >= 0" for very short half-lives
+   return(MathMax(1.0, MathMin(MathCeil(MathMin(0.5 * InpMinShadowTrades, 0.8 * avg)),
+                               MathFloor(MathPow(0.5, 2.0 / hl) * avg))));
   }
 
 bool ArmGated(const int k)
