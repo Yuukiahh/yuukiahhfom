@@ -237,6 +237,9 @@ class Terminal {
 
   // ---- account / broker
   double balance = 0, equity = 0, credit = 0;
+  // scenario hook: M1 series only show bars opened before this time (local history not yet synced
+  // after a terminal start); 0 = off
+  int64_t staleM1BeforeSec = 0;
   std::vector<Position> positions;
   std::vector<HistOrder> orders;
   std::vector<Deal> deals;

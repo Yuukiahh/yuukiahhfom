@@ -577,6 +577,16 @@ static size_t firstVisible(const std::vector<MqlRates>& b) {
   if (mb > 0 && b.size() > (size_t)mb) return b.size() - (size_t)mb;
   return 0;
 }
+// end of the visible bars (exclusive): all bars, or for M1 only the bars opened before the
+// staleM1BeforeSec hook
+static size_t visibleEnd(const Terminal::TfBars* t) {
+  const auto& b = t->bars;
+  int64_t cut = T().staleM1BeforeSec;
+  if (cut <= 0 || t->tf != PERIOD_M1) return b.size();
+  auto it = std::lower_bound(b.begin(), b.end(), (datetime)cut,
+                             [](const MqlRates& r, datetime v) { return r.time < v; });
+  return (size_t)(it - b.begin());
+}
 static int writeRates(const std::vector<MqlRates>& b, size_t from, size_t n, ArrRef<MqlRates>& out) {
   if (out.dynamic()) {
     out.dyn_->resize((int)n, 0);
@@ -592,7 +602,8 @@ int Bars(const string& sym, ENUM_TIMEFRAMES tf) {
   if (!symOk(sym)) return 0;
   Terminal::TfBars* t = T().findTf(tf);
   if (!t) return 0;
-  return (int)(t->bars.size() - firstVisible(t->bars));
+  size_t ve = visibleEnd(t), fv = firstVisible(t->bars);
+  return ve > fv ? (int)(ve - fv) : 0;
 }
 int CopyRates_pos(const string& sym, ENUM_TIMEFRAMES tf, int start_pos, int count, ArrRef<MqlRates> out) {
   MT5SIM_API_GUARD;
@@ -608,14 +619,15 @@ int CopyRates_pos(const string& sym, ENUM_TIMEFRAMES tf, int start_pos, int coun
   }
   const auto& b = t->bars;
   size_t fv = firstVisible(b);
-  long nb = (long)(b.size() - fv);
+  size_t ve = visibleEnd(t);
+  long nb = ve > fv ? (long)(ve - fv) : 0;
   long avail = nb - start_pos;
   if (avail <= 0) {
     SetLastErr(ERR_HISTORY_NOT_FOUND);
     return -1;
   }
   long n = std::min<long>(count, avail);
-  size_t last = b.size() - 1 - (size_t)start_pos;
+  size_t last = ve - 1 - (size_t)start_pos;
   return writeRates(b, last + 1 - (size_t)n, (size_t)n, out);
 }
 int CopyRates_time(const string& sym, ENUM_TIMEFRAMES tf, datetime start_time, int count, ArrRef<MqlRates> out) {
@@ -629,7 +641,9 @@ int CopyRates_time(const string& sym, ENUM_TIMEFRAMES tf, datetime start_time, i
   const auto& b = t->bars;
   size_t fv = firstVisible(b);
   // bars with open time <= start_time
-  auto it = std::upper_bound(b.begin() + (long)fv, b.end(), start_time,
+  size_t ve = visibleEnd(t);
+  if (ve < fv) ve = fv;
+  auto it = std::upper_bound(b.begin() + (long)fv, b.begin() + (long)ve, start_time,
                              [](datetime v, const MqlRates& r) { return v < r.time; });
   size_t end = (size_t)(it - b.begin());
   if (end <= fv) {
@@ -650,9 +664,11 @@ int CopyRates_range(const string& sym, ENUM_TIMEFRAMES tf, datetime start_time, 
   }
   const auto& b = t->bars;
   size_t fv = firstVisible(b);
-  auto lo = std::lower_bound(b.begin() + (long)fv, b.end(), start_time,
+  size_t ve = visibleEnd(t);
+  if (ve < fv) ve = fv;
+  auto lo = std::lower_bound(b.begin() + (long)fv, b.begin() + (long)ve, start_time,
                              [](const MqlRates& r, datetime v) { return r.time < v; });
-  auto hi = std::upper_bound(b.begin() + (long)fv, b.end(), stop_time,
+  auto hi = std::upper_bound(b.begin() + (long)fv, b.begin() + (long)ve, stop_time,
                              [](datetime v, const MqlRates& r) { return v < r.time; });
   if (hi <= lo) {
     SetLastErr(ERR_HISTORY_NOT_FOUND);

@@ -208,7 +208,7 @@ Kontowährung, Timer, Neustarts mit Ausfallzeit und gezielte Fehlerinjektion.
 | Tester-Isolation | zwei Backtests in derselben Installation | eigener Ordner je Lauf, keine Live-Daten berührt, identische Ergebnisse |
 | Festes Ziel: TP-Korrektur abgelehnt | Fill mit Slippage, Broker lehnt die Korrektur ab | TP wird nachgeholt auf Fill + 3R |
 | Tageslimit nach Zustandsverlust | 1 Trade/Tag erlaubt, Zustand nach dem ersten Trade gelöscht | Zähler kommt aus der Broker-Historie, kein zweiter Trade |
-| Perioden-Referenz nach Neustart | Neustart in der Tagespause mit offener Verlustposition; Bonus-Konto mit Zustandsverlust | Referenz = Equity beim ersten Tick; Verlust während der Auszeit zählt trotz Bonus |
+| Perioden-Referenz nach Neustart | Neustart in der Tagespause mit offener Verlustposition; Bonus-Konto mit Zustandsverlust; dasselbe mit noch veralteter M1-Historie beim Start | Referenz = Equity beim ersten Tick; Verlust während der Auszeit zählt trotz Bonus und auch bei veralteter Historie |
 
 **Unabhängige Prüfungen.** Der EA wurde in mehreren Runden adversariell geprüft: mehrere Prüfer mit
 getrennten Schwerpunkten (Strategie, Ausstieg, Persistenz, Neustart, Numerik, MQL5-Vertrag); jeder
@@ -263,7 +263,11 @@ bleibt die Basisstrategie Standard. Zusätzlich sagt der Bericht, ob die empfohl
 * **Netting.** Bucht eine fremde Order nachträglich in die eigene Position, gilt der gemeinsame SL
   für das ganze Volumen; eine Notschließung schließt die Position ganz (Ereignis `FOREIGN_MERGE`).
 * **Start-Equity nach verpasstem Periodenbeginn** ist geschätzt: schwebende Gewinne/Verluste zum
-  Periodenbeginn sind unbekannt und fehlen in der Schätzung.
+  Periodenbeginn sind unbekannt und fehlen in der Schätzung. Ob der Periodenbeginn verpasst wurde,
+  erkennt der EA an Deals des Kontos seit Periodenbeginn und an der M1-Historie. Ist die Historie
+  direkt nach dem Terminalstart noch veraltet **und** gab es keinen Deal, gilt die Equity beim
+  ersten Tick als Referenz: ein Verlust, der in der Auszeit nur schwebend entstand (Position noch
+  offen), zählt dann nicht gegen die Tages-/Wochengrenze.
 * **Tag und Woche** richten sich nach der Serverzeit des Brokers.
 * `tester/run_all_tests.ps1` konnte hier nicht ausgeführt werden (kein Windows, kein Terminal).
 

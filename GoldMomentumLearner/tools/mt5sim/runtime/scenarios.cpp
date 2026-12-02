@@ -1328,61 +1328,72 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
             "equity=" + eq + " reference=" + ref);
   }
   s.check(caseA, "case A observed (restart in the daily break with an EA position in floating loss)");
-  // ---- B
+  // ---- B: losing EA trade closed today, state lost, restart the same day (credit account)
+  // ---- C: as B, but the terminal's local M1 history is still stale at the restart (newest bar from
+  //         the previous day): the realized loss of the day must still count (finding PERS-4a-stale-m1)
   t.credit = 500.0;
   s.info("credit set to 500");
-  bool caseB = false;
   std::set<ulong> seenOut;
   for (const Deal& d : t.deals) seenOut.insert(d.ticket);
-  for (int attempt = 1; attempt <= 40 && !caseB; attempt++) {
-    const Deal* lossOut = nullptr;
-    bool ok = s.runUntil(s.S.endMsc(), [&](Terminal& tt) {
-      for (const Deal& d : tt.deals)
-        if (d.magic == s.magic && d.entry == DEAL_ENTRY_OUT && !seenOut.count(d.ticket)) {
-          seenOut.insert(d.ticket);
-          if (d.profit + d.commission < -1.0 && tod(d.msc) >= 2 * 3600 && tod(d.msc) < 20 * 3600 &&
-              s.eaPosition() == nullptr) {
-            lossOut = &d;
-            return true;
+  auto lossRestart = [&](const char* tag, bool staleM1) {
+    for (int attempt = 1; attempt <= 40; attempt++) {
+      const Deal* lossOut = nullptr;
+      bool ok = s.runUntil(s.S.endMsc(), [&](Terminal& tt) {
+        for (const Deal& d : tt.deals)
+          if (d.magic == s.magic && d.entry == DEAL_ENTRY_OUT && !seenOut.count(d.ticket)) {
+            seenOut.insert(d.ticket);
+            if (d.profit + d.commission < -1.0 && tod(d.msc) >= 2 * 3600 && tod(d.msc) < 20 * 3600 &&
+                s.eaPosition() == nullptr) {
+              lossOut = &d;
+              return true;
+            }
           }
-        }
-      return false;
-    });
-    if (!ok || !lossOut) break;
-    const int64_t day = (t.nowMsc / 1000) / 86400;
-    double pl = 0;
-    for (const Deal& d : t.deals)
-      if ((d.type == DEAL_TYPE_BUY || d.type == DEAL_TYPE_SELL) && d.msc / 1000 / 86400 == day)
-        pl += d.profit + d.commission + d.swap + d.fee;
-    if (-pl >= t.credit) {
-      s.info("case B attempt " + std::to_string(attempt) + ": realized P/L of the day " + std::to_string(pl) +
-             " not below the credit - skipped");
-      continue;
+        return false;
+      });
+      if (!ok || !lossOut) return false;
+      const int64_t day = (t.nowMsc / 1000) / 86400;
+      double pl = 0;
+      for (const Deal& d : t.deals)
+        if ((d.type == DEAL_TYPE_BUY || d.type == DEAL_TYPE_SELL) && d.msc / 1000 / 86400 == day)
+          pl += d.profit + d.commission + d.swap + d.fee;
+      if (-pl >= t.credit) {
+        s.info(std::string("case ") + tag + " attempt " + std::to_string(attempt) + ": realized P/L of the day " +
+               std::to_string(pl) + " not below the credit - skipped");
+        continue;
+      }
+      std::string folder = s.folder();
+      int64_t r = s.eaNow();
+      s.info(std::string("case ") + tag + " attempt " + std::to_string(attempt) + ": " + fmtTime(t.nowMsc / 1000) +
+             " loss " + std::to_string(lossOut->profit + lossOut->commission) + ", realized P/L today " +
+             std::to_string(pl) + ", balance " + std::to_string(t.balance) + " credit " + std::to_string(t.credit) +
+             " equity " + std::to_string(t.equity) + "; state deleted, restart in 2 min" +
+             (staleM1 ? ", local M1 history stale (newest bar before the day start)" : ""));
+      bool removed = false;
+      if (!s.S.restart(2 * MIN, false, [&] {
+            removed = unlink((folder + "/state.bin").c_str()) == 0;
+            removed = (unlink((folder + "/state.mir").c_str()) == 0) && removed;
+            if (staleM1) t.staleM1BeforeSec = day * 86400;
+          }))
+        return false;
+      s.runUntil(s.S.endMsc(), [&](Terminal&) { return s.countEvents("NEW_DAY", r) > 0; }, MIN);
+      t.staleM1BeforeSec = 0;
+      std::string eq, ref;
+      if (!removed || !newDayAfter(r, eq, ref)) continue;
+      const double expect = atof(eq.c_str()) - pl;  // no EA position open: floating 0
+      s.check(std::fabs(atof(ref.c_str()) - expect) < 0.02,
+              std::string("case ") + tag + ": reference = equity - realized P/L of the day (credit counted, offline loss counted)",
+              "equity=" + eq + " reference=" + ref + " expected=" + std::to_string(expect));
+      s.check(atof(ref.c_str()) > atof(eq.c_str()) + 1.0,
+              std::string("case ") + tag + ": reference above the equity although credit > loss",
+              "equity=" + eq + " reference=" + ref);
+      return true;
     }
-    std::string folder = s.folder();
-    int64_t r = s.eaNow();
-    s.info("case B attempt " + std::to_string(attempt) + ": " + fmtTime(t.nowMsc / 1000) + " loss " +
-           std::to_string(lossOut->profit + lossOut->commission) + ", realized P/L today " + std::to_string(pl) +
-           ", balance " + std::to_string(t.balance) + " credit " + std::to_string(t.credit) + " equity " +
-           std::to_string(t.equity) + "; state deleted, restart in 2 min");
-    bool removed = false;
-    if (!s.S.restart(2 * MIN, false, [&] {
-          removed = unlink((folder + "/state.bin").c_str()) == 0;
-          removed = (unlink((folder + "/state.mir").c_str()) == 0) && removed;
-        }))
-      break;
-    s.runUntil(s.S.endMsc(), [&](Terminal&) { return s.countEvents("NEW_DAY", r) > 0; }, MIN);
-    std::string eq, ref;
-    if (!removed || !newDayAfter(r, eq, ref)) continue;
-    caseB = true;
-    const double expect = atof(eq.c_str()) - pl;  // no EA position open: floating 0
-    s.check(std::fabs(atof(ref.c_str()) - expect) < 0.02,
-            "case B: reference = equity - realized P/L of the day (credit counted, offline loss counted)",
-            "equity=" + eq + " reference=" + ref + " expected=" + std::to_string(expect));
-    s.check(atof(ref.c_str()) > atof(eq.c_str()) + 1.0, "case B: reference above the equity although credit > loss",
-            "equity=" + eq + " reference=" + ref);
-  }
+    return false;
+  };
+  bool caseB = lossRestart("B", false);
   s.check(caseB, "case B observed (losing EA trade, state lost the same day, credit account)");
+  bool caseC = lossRestart("C", true);
+  s.check(caseC, "case C observed (as B with stale local M1 history at the restart)");
   s.commonChecks();
   return s.finish();
 }

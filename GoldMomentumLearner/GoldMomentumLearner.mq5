@@ -2649,10 +2649,38 @@ double GML_FloatingPl()
    return f;
   }
 
-// true if the period [ps, now) already had M1 bars before the current minute, i.e. this EA instance
-// did not see the period start. Unknown (no bars yet) counts as missed: conservative estimate.
+// true if the account history holds a buy/sell deal (any symbol) at or after 'from'
+bool GML_DealSince(const datetime from)
+  {
+   if((long)from <= 0)
+      return false;
+   if(!HistorySelect(from, (datetime)((long)TimeCurrent() + 86400)))
+      return false;
+   int nd = HistoryDealsTotal();
+   for(int k = 0; k < nd; k++)
+     {
+      ulong dt = HistoryDealGetTicket(k);
+      if(dt == 0)
+         continue;
+      if((long)HistoryDealGetInteger(dt, DEAL_TIME) < (long)from)
+         continue;
+      long typ = HistoryDealGetInteger(dt, DEAL_TYPE);
+      if(typ == (long)DEAL_TYPE_BUY || typ == (long)DEAL_TYPE_SELL)
+         return true;
+     }
+   return false;
+  }
+
+// true if this EA instance did not see the start of the period [ps, now): the account traded in the
+// period before this first tick, or the period already had M1 bars before the current minute.
+// Unknown (no bars yet) counts as missed: conservative estimate. The deal check comes first because
+// the M1 history can still be stale right after a terminal start (newest local bar older than ps).
+// Stale history and no deal in the period still count as 'not missed', so a loss that is only
+// floating (position still open) while the EA was offline is not added to the reference.
 bool GML_PeriodMissed(const datetime ps, const datetime now)
   {
+   if(GML_DealSince(ps))
+      return true;
    long cur = (long)now - ((long)now % 60);
    if(cur - 1 < (long)ps)
       return false;                 // the current minute is the first minute of the period
