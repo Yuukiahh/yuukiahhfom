@@ -1787,6 +1787,19 @@ void CheckNewDay(const datetime now)
       g_reqToday    = GlobalVariableCheck(GV("req")) ? (int)GlobalVariableGet(GV("req")) : 0;
       g_warmTradesToday = GlobalVariableCheck(GV("wtrades")) ? (int)GlobalVariableGet(GV("wtrades")) : 0;
       g_dayLocked   = GlobalVariableCheck(GV("dlock")) && (int)GlobalVariableGet(GV("dlock")) == key;
+      // a stored day lock only stays if the CURRENT settings still call for it
+      // (e.g. after switching to a version with a different or no daily limit)
+      if(g_dayLocked)
+        {
+         double dPL = eq - g_dayStartEq;
+         bool stillLoss = (InpDailyLossPercent > 0.0 && dPL <= -g_dayStartEq * InpDailyLossPercent / 100.0);
+         bool stillGain = (InpDailyProfitPercent > 0.0 && dPL >= g_dayStartEq * InpDailyProfitPercent / 100.0);
+         if(!stillLoss && !stillGain)
+           {
+            g_dayLocked = false;
+            GlobalVariableDel(GV("dlock"));
+           }
+        }
      }
    else
      {
@@ -3490,7 +3503,7 @@ int OnInit()
          GlobalVariableDel(GV("ddack"));
    g_consecLoss = GlobalVariableCheck(GV("closs")) ? (int)GlobalVariableGet(GV("closs")) : 0;
    g_lossPauseUntil = GlobalVariableCheck(GV("lpause")) ? (datetime)(long)GlobalVariableGet(GV("lpause")) : 0;
-   if(g_isTester)
+   if(g_isTester || InpMaxConsecLosses <= 0)
      {
       g_consecLoss = 0;
       g_lossPauseUntil = 0;
@@ -3500,6 +3513,14 @@ int OnInit()
       g_peak = eq;
    g_peakWritten = g_peak;
    g_ddLocked = GlobalVariableCheck(GV("ddlock")) && GlobalVariableGet(GV("ddlock")) > 0.5;
+   // a stored emergency stop only stays if the CURRENT drawdown limit is still exceeded
+   if(g_ddLocked && (InpMaxDrawdownPercent <= 0.0 ||
+                     AccountInfoDouble(ACCOUNT_EQUITY) > g_peak * (1.0 - InpMaxDrawdownPercent / 100.0)))
+     {
+      g_ddLocked = false;
+      GlobalVariableDel(GV("ddlock"));
+      PrintFormat("%s: Gespeicherter Not-Stopp passt nicht zu den aktuellen Einstellungen - aufgehoben.", EA_NAME);
+     }
    if(g_ddLocked)
       PrintFormat("%s: NOT-STOPP ist aktiv (max. Drawdown). Zum Zuruecksetzen 'Not-Stopp beim Start zuruecksetzen' = true.", EA_NAME);
 
