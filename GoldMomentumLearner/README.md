@@ -194,7 +194,7 @@ Die fünf Kriterien für einen „robusten Vorteil“ stehen im Bericht **vor** 
 Werkzeug fest verankert: (a) ≥ +0.02 R/Signal gegenüber Basis, (b) gepaarter Bootstrap, untere
 90 %-Grenze > 0, (c) Drawdown höchstens Basis + 2R, (d) Vorteil hält bei +0.10 Zusatzkosten,
 (e) besser als 95 % von Zufallsfiltern, die gleich viele Signale nehmen. Fällt das Urteil negativ aus,
-bleibt die Basisstrategie Standard. Zusätzlich sagt der Bericht, ob die Standardvariante überhaupt
+bleibt die Basisstrategie Standard. Zusätzlich sagt der Bericht, ob die empfohlene Variante überhaupt
 **absolut** profitabel ist. Wichtig: Parameter nach Ansicht des Abschlusstests zu ändern entwertet ihn.
 
 ## 12. Grenzen und offene Punkte

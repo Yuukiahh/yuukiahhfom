@@ -221,8 +221,8 @@ Kriterium (e) kam nach der Kalibrierung auf synthetischen Daten hinzu – vor je
 Kurse: In einer Welt ohne jede Vorhersagbarkeit erfüllte ein Modell (a)–(d) nur deshalb, weil es eine
 durch Kosten verlierende Basisstrategie überwiegend ausließ.
 
-Zusätzlich (getrennt vom Lernurteil) nennt der Bericht je Exit-Modus, ob die Standardvariante im
-Abschlusstest **absolut** profitabel ist (R/Signal > 0, auch bei +0.10 Zusatzkosten). Ist sie es nicht,
+Zusätzlich (getrennt vom Lernurteil) nennt der Bericht je Exit-Modus, ob die empfohlene Variante (erste Lernvariante, die alle
+Kriterien erfüllt, sonst BASIS) im Abschlusstest **absolut** profitabel ist (R/Signal > 0, auch bei +0.10 Zusatzkosten). Ist sie es nicht,
 ist der Test kein Beleg für einen Echtgeld-Einsatz – unabhängig davon, ob Lernen besser als BASIS war.
 
 Ist für einen Exit-Modus keine Lernvariante in allen fünf Punkten erfolgreich, lautet das Urteil:

@@ -1240,8 +1240,8 @@ SUMMARY_FIELDS = [
     ("profit_factor", "pf", "pf", 6), ("max_dd_r", "max_dd_r", "dd", 6),
     ("sim_net_profit", None, "money", 2), ("sim_equity_factor", "eq_final", "eq", 6),
     ("sim_max_equity_dd_pct", "eq_max_dd_pct", "eqdd", 4), ("skipped", "skipped", "count", 0),
-    ("skipped_winners", "skip_win", "count", 0), ("skipped_winners_r", "skip_win_r", "skipsum_w", 6),
-    ("skipped_losers", "skip_loss", "count", 0), ("skipped_losers_r", "skip_loss_r", "skipsum_l", 6),
+    ("skipped_winners", "skip_win", "count_wl", 0), ("skipped_winners_r", "skip_win_r", "skipsum_w", 6),
+    ("skipped_losers", "skip_loss", "count_wl", 0), ("skipped_losers_r", "skip_loss_r", "skipsum_l", 6),
 ]
 
 
@@ -1251,6 +1251,13 @@ def _rounding_bound(kind: str, res: SimResult, obs: pd.DataFrame, take: np.ndarr
     digits+2 decimals) on a recomputed number. Used only to classify flagged differences."""
     if kind == "count":
         return 0.0
+    if kind == "count_wl":
+        # winner/loser split of skipped signals: a net R within the CSV print precision of 0
+        # (e.g. a break-even exit) may be +1e-12 in the EA and 0.0000 in observations.csv
+        if not len(obs) or not take.size:
+            return 0.0
+        nr = obs["net_r"].to_numpy(dtype=float)
+        return float(np.count_nonzero((take == 0) & (np.abs(nr) <= CSV_R_HALF_ULP)))
     rd = obs["risk_dist"].to_numpy(dtype=float) if len(obs) else np.zeros(0)
     h = 0.5 * 10.0 ** (-(digits + 2))
     per = np.full(rd.size, CSV_R_HALF_ULP)
@@ -1701,8 +1708,8 @@ def _criteria_text() -> List[str]:
         "Die Kriterien sind im Werkzeug fest verankert (keine Kommandozeilenoption) und werden hier "
         "**vor** den Ergebnissen genannt.",
         "",
-        "Unabhängig vom Lernurteil weist der Bericht aus, ob die jeweilige Standardvariante im Abschlusstest "
-        "überhaupt profitabel ist (R/Signal > 0, auch bei +%.2f Zusatzkosten). Ist sie es nicht, ist der "
+        "Unabhängig vom Lernurteil weist der Bericht aus, ob die jeweils empfohlene Variante (die erste "
+        "Lernvariante, die alle Kriterien erfüllt, sonst BASIS) im Abschlusstest überhaupt profitabel ist (R/Signal > 0, auch bei +%.2f Zusatzkosten). Ist sie es nicht, ist der "
         "Abschlusstest kein Beleg für einen Echtgeld-Einsatz." % CRIT_STRESS_EXTRA,
         "",
         "Alle Varianten werden mit derselben Portfolio-Simulation (DESIGN_SPEC §7.5) bewertet: max. eine "
@@ -1766,11 +1773,11 @@ def build_markdown(rep: Dict[str, Any]) -> str:
         L.append("")
         rc = g["recommendation"]
         if rc["profitable"]:
-            L.append("Absolut: Standardvariante %s ist im Abschlusstest profitabel (R/Signal %s, bei +%.2f Kosten %s)."
+            L.append("Absolut: Die empfohlene Variante %s ist im Abschlusstest profitabel (R/Signal %s, bei +%.2f Kosten %s)."
                      % (VARIANT_DE[rc["default_variant"]], _f(rc["rps"], "%+.4f"), CRIT_STRESS_EXTRA,
                         _f(rc["rps_cost"], "%+.4f")))
         else:
-            L.append("**Absolut: Auch die Standardvariante %s ist im Abschlusstest NICHT profitabel (R/Signal %s, bei "
+            L.append("**Absolut: Auch die empfohlene Variante %s ist im Abschlusstest NICHT profitabel (R/Signal %s, bei "
                      "+%.2f Kosten %s) - kein Beleg für einen Echtgeld-Einsatz.**"
                      % (VARIANT_DE[rc["default_variant"]], _f(rc["rps"], "%+.4f"), CRIT_STRESS_EXTRA,
                         _f(rc["rps_cost"], "%+.4f")))
@@ -2162,7 +2169,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         state = ("ROBUSTER VORTEIL: " + ",".join(v["passing_variants"])) if v["robust_advantage"] \
             else "kein robuster Vorteil -> Basisstrategie bleibt Standard"
         rc = v["recommendation"]
-        print("%s: %s (%d Basissignale); Standardvariante %s R/Signal %+.4f -> %s" % (
+        print("%s: %s (%d Basissignale); empfohlene Variante %s R/Signal %+.4f -> %s" % (
             ex, state, v["n_holdout_signals"], rc["default_variant"], rc["rps"] if _finite(rc["rps"]) else float("nan"),
             "profitabel" if rc["profitable"] else "NICHT profitabel"))
     print("Bericht: %s%s" % (args.out, (" | JSON: " + args.json_out) if args.json_out else ""))

@@ -669,6 +669,18 @@ class SelectivityTests(unittest.TestCase):
         self.assertFalse(r["profitable"])                        # negative with +0.10 cost
 
 
+class RoundingBoundTests(unittest.TestCase):
+    def test_skipped_winner_loser_split_counts_break_even_exits_as_rounding(self):
+        # skipped signals whose net R prints as 0.0000 may be winners in the EA (+1e-12)
+        obs = pd.DataFrame({"net_r": [0.0, 0.00004, -0.00004, 0.5, -1.0, 0.0],
+                            "risk_dist": [2.0] * 6})
+        take = np.array([0, 0, 0, 0, 0, 1])
+        res = gr.SimResult()
+        b = gr._rounding_bound("count_wl", res, obs, take, 0.0, gr.SimParams(), 10000.0, 2)
+        self.assertEqual(b, 3.0)          # the taken 0.0 and the clear winner/loser do not count
+        self.assertEqual(gr._rounding_bound("count", res, obs, take, 0.0, gr.SimParams(), 10000.0, 2), 0.0)
+
+
 class ParsingTests(unittest.TestCase):
 
     def setUp(self):
