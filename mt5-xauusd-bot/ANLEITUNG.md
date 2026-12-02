@@ -137,6 +137,17 @@ Was du laut Backtest (2024–2026, Abschnitt 6) erwarten kannst:
 - **Ohne Sperre:** Der Bot handelt die gerade beste Strategie mit vollem Risiko, auch ohne Nachweis.
   Im Backtest: −19 bis −28 %, der 10-%-Not-Stopp kam nach 3–11 Monaten. **Nur als Experiment auf Demo.**
 
+### Fertige Profil-Dateien für das Demo-Konto
+
+Damit der Bot auf dem Demo-Konto sofort sichtbar handelt, gibt es zwei fertige Dateien:
+- **`Demo_Lernphase.set`** (empfohlen): Mindest-Lot-Trades (0,01) mit der vielversprechendsten Strategie, bis zu 10 pro Tag,
+  plus News-Straddle. Spread-Grenze 1,00 $. Erste Trades nach ca. 10 Schatten-Trades einer Strategie (meist am ersten Handelstag).
+- **`Demo_Immer_Handeln.set`** (Experiment): ohne Lern-Sperre, Risiko 0,25 % pro Trade, plus News-Straddle.
+  Handelt am meisten, verliert laut Backtest aber auch am meisten (mit 0,5 % Risiko waren es −19 bis −28 %).
+
+**Laden:** EA auf den Chart ziehen → Reiter **Eingaben** → Knopf **Laden** → Datei wählen → **OK**.
+Die Dateien vorher in den Ordner `MQL5\Presets` kopieren (Datei → Dateiordner öffnen), dann findet MT5 sie direkt.
+
 ### Alle Eingaben erklärt
 
 **Risiko-Management**
