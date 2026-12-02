@@ -209,7 +209,7 @@ Kontowährung, Timer, Neustarts mit Ausfallzeit und gezielte Fehlerinjektion.
 | Tester-Isolation | zwei Backtests in derselben Installation | eigener Ordner je Lauf, keine Live-Daten berührt, identische Ergebnisse |
 | Festes Ziel: TP-Korrektur abgelehnt | Fill mit Slippage, Broker lehnt die Korrektur ab | TP wird nachgeholt auf Fill + 3R |
 | Tageslimit nach Zustandsverlust | 1 Trade/Tag erlaubt, Zustand nach dem ersten Trade gelöscht | Zähler kommt aus der Broker-Historie, kein zweiter Trade |
-| Perioden-Referenz nach Neustart | Neustart in der Tagespause mit offener Verlustposition und einem fremden EURUSD-Deal in der Pause; dasselbe mit einem Fill auf Gold zur Sitzungseröffnung und Rückkehr des EA 1–30 s später; Bonus-Konto mit Zustandsverlust; dasselbe mit noch veralteter M1-Historie beim Start | Referenz = Equity beim ersten Tick (fremder Deal und Eröffnungs-Fill ändern nichts); Verlust während der Auszeit zählt trotz Bonus und auch bei veralteter Historie |
+| Perioden-Referenz nach Neustart | Neustart in der Tagespause: mit offener Verlustposition und einem fremden EURUSD-Deal in der Pause; mit offener Verlustposition und einem Fill auf Gold zur Sitzungseröffnung, Rückkehr des EA 1–30 s später; mit Swap-Buchungsdeals auf Gold um 00:00. Außerdem Bonus-Konto mit Verlust-Trade am selben Tag, danach Zustandsverlust und Neustart; dasselbe mit noch veralteter M1-Historie, auch mit erstem Tick in derselben Minute wie der Verlust | Referenz = Equity beim ersten Tick (fremder Deal, Eröffnungs-Fill und Buchungsdeals ändern nichts, keine Sperre); der realisierte Tagesverlust zählt nach Zustandsverlust weiter, trotz Bonus und auch bei veralteter Historie |
 
 **Unabhängige Prüfungen.** Der EA wurde in mehreren Runden adversariell geprüft: mehrere Prüfer mit
 getrennten Schwerpunkten (Strategie, Ausstieg, Persistenz, Neustart, Numerik, MQL5-Vertrag); jeder
@@ -243,8 +243,9 @@ Was daraus folgt:
   Zufall gelernt hatten:
   * Seed 11, Mai 2023: t = 3,98 bei TR, 2,46 bei FT. Diese Modelle scheitern im Abschlusstest an
     (b) und (e).
-  * Seed 12: TR im Juli 2023, FT im Oktober 2024. Diese Modelle erfüllen sogar (a)–(d), weil sie die
-    verlierende Basisstrategie meist auslassen. Erst der Vergleich mit Zufallsfiltern gleicher Größe
+  * Seed 12: Die im Abschlusstest aktiven Modelle stammen bei TR aus dem Juli 2023, bei FT aus dem
+    Oktober 2024. Sie erfüllen sogar (a)–(d), weil sie die verlierende Basisstrategie meist
+    auslassen. Erst der Vergleich mit Zufallsfiltern gleicher Größe
     (e) lehnt sie ab.
 
   Dass das Gate im EA ein Modell annimmt, ist also noch kein Nachweis.
@@ -307,14 +308,20 @@ bleibt die Basisstrategie Standard. Zusätzlich sagt der Bericht, ob die empfohl
   für das ganze Volumen; eine Notschließung schließt die Position ganz (Ereignis `FOREIGN_MERGE`).
 * **Start-Equity nach verpasstem Periodenbeginn** ist geschätzt: schwebende Gewinne/Verluste zum
   Periodenbeginn sind unbekannt und fehlen in der Schätzung. Ob der Periodenbeginn verpasst wurde,
-  erkennt der EA an M1-Kerzen oder an Deals auf dem eigenen Symbol, die seit Periodenbeginn und vor
-  der aktuellen Minute liegen. Deals auf anderen Symbolen zählen nicht, weil diese auch in der
-  Gold-Handelspause laufen. Die erste Minute einer Periode gilt nie als verpasst; dann ist die
-  Equity jetzt die beste Schätzung für die Equity beim ersten Tick, wie bei einem durchlaufenden EA.
+  erkennt der EA an zwei Dingen:
+  * M1-Kerzen vor der aktuellen Minute;
+  * Deals auf dem eigenen Symbol seit Periodenbeginn vor dem aktuellen Tick. Deals auf anderen Symbolen
+    zählen nicht, weil diese auch in der Gold-Handelspause laufen. Buchungsdeals des Brokers
+    (Swap durch Neueröffnung, Variation Margin, Split) zählen ebenfalls nicht.
+
+  Öffnet die Handelssitzung laut Brokereinstellung erst in der aktuellen Minute, zählen nur Deals vor
+  dieser Minute. Ein Fill auf dem Eröffnungstick steckt schon in der Equity beim ersten Tick, wie
+  bei einem durchlaufenden EA. Die erste Minute einer Periode gilt nie als verpasst.
+
   Ist die Historie direkt nach dem Terminalstart noch veraltet **und** gab es keinen solchen Deal,
   gilt die Equity beim ersten Tick als Referenz. Ein Verlust aus der Auszeit zählt dann nicht gegen
-  die Tages- und Wochengrenze, wenn er nur schwebend ist (Position noch offen) oder auf anderen
-  Symbolen entstand.
+  die Tages- und Wochengrenze, wenn er nur schwebend ist (Position noch offen), auf anderen Symbolen
+  entstand oder in der Eröffnungsminute der Sitzung realisiert wurde.
 * **Tag und Woche** richten sich nach der Serverzeit des Brokers.
 * `tester/run_all_tests.ps1` konnte hier nicht ausgeführt werden (kein Windows, kein Terminal).
 

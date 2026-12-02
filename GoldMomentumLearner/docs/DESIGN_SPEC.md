@@ -397,6 +397,16 @@ closed, else write the row when it closes — keep a pending link) and the devia
 * On the first tick of a new day/week store `dayStartEquity/weekStartEquity = ACCOUNT_EQUITY` and
   reset `dayLocked`/`tradesToday` (resp. `weekLocked`). Persisted in the state file, so a restart
   inside the period keeps the original references.
+* Missed period start (first tick of this EA instance, the stored period is older: EA not running at
+  the period start or state lost): reference = max(equity, equity - floating P/L of all positions -
+  realized trading P/L of all buy/sell deals since the period start), i.e. losses while offline still
+  count. The start counts as missed if this symbol traded in the period before this tick: M1 bars
+  before the current minute, or buy/sell deals on this symbol (not `DEAL_REASON_ROLLOVER/VMARGIN/SPLIT`)
+  before the current tick, or before the current minute if the symbol's trade session opens in the
+  current minute (a fill on the session-open tick is already in the equity at the first tick). The
+  first minute of the period never counts as missed; otherwise the spec value above (equity now).
+* `tradesToday` starts a new day at the own entries already in the broker history since the day
+  start and never falls below them (restart-safe even if the state file is lost).
 * On every tick: if `(dayStartEquity - equity)/dayStartEquity*100 >= InpMaxDailyLossPct` → `dayLocked=1`
   (stays until the day ends). Same for the week. Open positions are still managed.
 
@@ -709,7 +719,7 @@ Enums/constants used: `INIT_SUCCEEDED, INIT_FAILED, INIT_PARAMETERS_INCORRECT`, 
 `PERIOD_M1, PERIOD_M5, PERIOD_M15`, `TRADE_ACTION_DEAL, TRADE_ACTION_SLTP`, `ORDER_TYPE_BUY, ORDER_TYPE_SELL`,
 `ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN`, `SYMBOL_FILLING_FOK (1), SYMBOL_FILLING_IOC (2)`,
 `POSITION_TYPE_BUY, POSITION_TYPE_SELL`, `DEAL_ENTRY_IN, DEAL_ENTRY_OUT, DEAL_ENTRY_INOUT, DEAL_ENTRY_OUT_BY`,
-`DEAL_TYPE_BUY, DEAL_TYPE_SELL`, `DEAL_REASON_SL, DEAL_REASON_TP, DEAL_REASON_EXPERT, DEAL_REASON_CLIENT, DEAL_REASON_SO`,
+`DEAL_TYPE_BUY, DEAL_TYPE_SELL`, `DEAL_REASON_SL, DEAL_REASON_TP, DEAL_REASON_EXPERT, DEAL_REASON_CLIENT, DEAL_REASON_SO, DEAL_REASON_ROLLOVER, DEAL_REASON_VMARGIN, DEAL_REASON_SPLIT`,
 `TRADE_RETCODE_*` (REQUOTE 10004, REJECT 10006, CANCEL 10007, PLACED 10008, DONE 10009,
 DONE_PARTIAL 10010, ERROR 10011, TIMEOUT 10012, INVALID 10013, INVALID_VOLUME 10014,
 INVALID_PRICE 10015, INVALID_STOPS 10016, TRADE_DISABLED 10017, MARKET_CLOSED 10018, NO_MONEY 10019,

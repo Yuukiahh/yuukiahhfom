@@ -1293,15 +1293,17 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
   if (!s.start()) return s.finish();
   Terminal& t = s.T();
   auto tod = [&](int64_t msc) { return (int)((msc / 1000) % 86400); };
-  auto newDayAfter = [&](int64_t r, std::string& eq, std::string& ref) {
+  auto newDayAfter = [&](int64_t r, std::string& eq, std::string& ref, int64_t* ts = nullptr) {
     for (const Ev& e : s.events())
       if (e.code == "NEW_DAY" && e.ts >= r) {
         eq = detailValue(e.detail, "equity");
         ref = detailValue(e.detail, "reference");
+        if (ts) *ts = e.ts;
         return true;
       }
     return false;
   };
+  auto isFriday = [](int64_t msc) { return (((msc / 1000 / 86400) + 4) % 7) == 5; };  // next open: Monday
   // ---- A
   bool caseA = false;
   const int64_t limitA = s.S.endMsc() - 170 * DAY;  // leave time for cases D, B, C
@@ -1309,7 +1311,7 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
     // last ticks before the session end 23:55 (no ticks in the break: the condition is checked on ticks)
     bool ok = s.runUntil(limitA, [&](Terminal& tt) {
       int x = tod(tt.nowMsc);
-      if (x < 23 * 3600 + 50 * 60 || x >= 23 * 3600 + 55 * 60) return false;
+      if (x < 23 * 3600 + 50 * 60 || x >= 23 * 3600 + 55 * 60 || isFriday(tt.nowMsc)) return false;
       return s.eaPosition() != nullptr && tt.equity < tt.balance - 1.0;
     }, MIN);
     if (!ok || !s.eaPosition() || t.nowMsc >= limitA) break;
@@ -1317,11 +1319,14 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
     s.runUntil(brk, [&](Terminal&) { return false; });
     if (!s.eaPosition() || !(t.equity < t.balance - 1.0)) continue;
     int64_t r = s.eaNow();
+    // balance + credit at the day start (no deals between 23:57 and 00:00, the market is closed) = the
+    // EA's estimate equity - floating - realized P/L of the day if it treated the day start as missed
+    const double estA = t.balance + t.credit;
     s.info("case A attempt " + std::to_string(attempt) + ": " + fmtTime(t.nowMsc / 1000) + " balance " +
            std::to_string(t.balance) + " equity " + std::to_string(t.equity) + " (EA position open, market closed)");
     // during the downtime: a foreign deal on another symbol at 00:05 of the new day, i.e. after the
     // day start but before the first gold tick (other markets trade in the gold daily break)
-    bool foreign = false;
+    int64_t foreignMsc = 0;
     if (!s.S.restart(20 * MIN, false, [&] {
           Deal fd;
           fd.ticket = t.nextDealTicket++;
@@ -1339,14 +1344,22 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
           fd.balanceAfter = t.balance;
           t.dealIndex[fd.ticket] = t.deals.size();
           t.deals.push_back(fd);
-          foreign = true;
+          foreignMsc = fd.msc;
         }))
       break;
     s.runUntil(s.S.endMsc(), [&](Terminal&) { return s.countEvents("NEW_DAY", r) > 0; }, MIN);
     std::string eq, ref;
-    if (!newDayAfter(r, eq, ref)) continue;
+    int64_t evTs = 0;
+    if (!newDayAfter(r, eq, ref, &evTs)) continue;
+    if (!(estA > atof(eq.c_str()) + 0.02)) {  // the gap moved the EA position out of the loss: not discriminating
+      s.info("case A attempt " + std::to_string(attempt) + ": balance estimate " + std::to_string(estA) +
+             " not above the equity " + eq + " at the first tick - skipped");
+      continue;
+    }
     caseA = true;
-    s.check(foreign, "case A: foreign EURUSD deal booked in the daily break before the first gold tick");
+    s.check(foreignMsc >= (evTs - evTs % 86400) * 1000 && foreignMsc < evTs * 1000,
+            "case A: foreign EURUSD deal booked in the daily break, in [day start, first gold tick)",
+            "deal " + fmtTime(foreignMsc / 1000) + ", first tick " + fmtTime(evTs));
     s.check(!eq.empty() && eq == ref,
             "case A: NEW_DAY reference = equity at the first tick of the day (no balance estimate, a foreign "
             "deal in the break does not count as a missed day start)",
@@ -1363,7 +1376,7 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
     bool ok = s.runUntil(limitD, [&](Terminal& tt) {
       int x = tod(tt.nowMsc);
       if (x < 23 * 3600 + 50 * 60 || x >= 23 * 3600 + 55 * 60) return false;
-      if ((((tt.nowMsc / 1000 / 86400) + 4) % 7) == 5) return false;  // Friday: next open is Monday
+      if (isFriday(tt.nowMsc)) return false;
       return s.eaPosition() != nullptr && tt.equity < tt.balance - 1.0;
     }, MIN);
     if (!ok || !s.eaPosition() || t.nowMsc >= limitD) break;
@@ -1371,9 +1384,15 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
     s.runUntil(day0 * 86400 * 1000 + (23 * 3600 + 57 * 60) * 1000LL, [&](Terminal&) { return false; });
     if (!s.eaPosition() || !(t.equity < t.balance - 1.0)) continue;
     const int64_t r = s.eaNow();
+    const double estD = t.balance + t.credit;  // balance + credit at the day start (see case A)
     const int64_t openMsc = (day0 + 1) * 86400 * 1000 + 3600 * 1000LL;  // session open 01:00
     const int64_t back = backs[doneD];
-    if (!s.S.restart(openMsc + back - t.nowMsc, false, [&] {
+    // restart() measures the downtime from the clock after whileDown, which runs the broker alone up to
+    // the fill time (an SL/TP on the session-open tick is booked first: deal history stays in time
+    // order), so the EA is back at openMsc + back
+    if (!s.S.restart(back - 10, false, [&] {
+          while (t.idx < t.endIdx && s.S.store.at(t.idx).msc < openMsc + 10) t.step();
+          if (t.nowMsc < openMsc + 10) t.nowMsc = openMsc + 10;
           Deal fd;
           fd.ticket = t.nextDealTicket++;
           fd.msc = openMsc + 10;
@@ -1408,6 +1427,11 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
       s.info("case D attempt " + std::to_string(attempt) + ": first tick " + fmtTime(evTs) + " after the first minute - skipped");
       continue;
     }
+    if (!(estD > atof(eq.c_str()) + 0.02)) {  // the gap moved the EA position out of the loss: not discriminating
+      s.info("case D attempt " + std::to_string(attempt) + ": balance estimate " + std::to_string(estD) +
+             " not above the equity " + eq + " at the first tick - skipped");
+      continue;
+    }
     doneD++;
     s.info("case D: own-symbol fill at the open, EA back at open + " + std::to_string(back) + " ms, first tick " +
            fmtTime(evTs));
@@ -1423,15 +1447,17 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
   s.info("credit set to 500");
   std::set<ulong> seenOut;
   for (const Deal& d : t.deals) seenOut.insert(d.ticket);
-  auto lossRestart = [&](const char* tag, bool staleM1) {
-    for (int attempt = 1; attempt <= 40; attempt++) {
+  // C2: as C, but the loss is in the first 30 s of a minute and the EA is back 20 s later, so its first
+  //     tick is in the same minute as the loss (mid-session: the loss still counts with stale history)
+  auto lossRestart = [&](const char* tag, bool staleM1, bool sameMin) {
+    for (int attempt = 1; attempt <= 60; attempt++) {
       const Deal* lossOut = nullptr;
       bool ok = s.runUntil(s.S.endMsc(), [&](Terminal& tt) {
         for (const Deal& d : tt.deals)
           if (d.magic == s.magic && d.entry == DEAL_ENTRY_OUT && !seenOut.count(d.ticket)) {
             seenOut.insert(d.ticket);
             if (d.profit + d.commission < -1.0 && tod(d.msc) >= 2 * 3600 && tod(d.msc) < 20 * 3600 &&
-                s.eaPosition() == nullptr) {
+                s.eaPosition() == nullptr && (!sameMin || (d.msc / 1000) % 60 < 30)) {
               lossOut = &d;
               return true;
             }
@@ -1439,6 +1465,7 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
         return false;
       });
       if (!ok || !lossOut) return false;
+      const Deal loss = *lossOut;  // t.deals can grow (and reallocate) after the restart
       const int64_t day = (t.nowMsc / 1000) / 86400;
       double pl = 0;
       for (const Deal& d : t.deals)
@@ -1452,12 +1479,13 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
       std::string folder = s.folder();
       int64_t r = s.eaNow();
       s.info(std::string("case ") + tag + " attempt " + std::to_string(attempt) + ": " + fmtTime(t.nowMsc / 1000) +
-             " loss " + std::to_string(lossOut->profit + lossOut->commission) + ", realized P/L today " +
-             std::to_string(pl) + ", balance " + std::to_string(t.balance) + " credit " + std::to_string(t.credit) +
-             " equity " + std::to_string(t.equity) + "; state deleted, restart in 2 min" +
+             " loss " + std::to_string(loss.profit + loss.commission) + " at " + fmtTime(loss.msc / 1000) +
+             ", realized P/L today " + std::to_string(pl) + ", balance " + std::to_string(t.balance) + " credit " +
+             std::to_string(t.credit) + " equity " + std::to_string(t.equity) + "; state deleted, restart in " +
+             (sameMin ? "20 s" : "2 min") +
              (staleM1 ? ", local M1 history stale (newest bar before the day start)" : ""));
       bool removed = false;
-      if (!s.S.restart(2 * MIN, false, [&] {
+      if (!s.S.restart(sameMin ? 20000 : 2 * MIN, false, [&] {
             removed = unlink((folder + "/state.bin").c_str()) == 0;
             removed = (unlink((folder + "/state.mir").c_str()) == 0) && removed;
             if (staleM1) t.staleM1BeforeSec = day * 86400;
@@ -1466,7 +1494,13 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
       s.runUntil(s.S.endMsc(), [&](Terminal&) { return s.countEvents("NEW_DAY", r) > 0; }, MIN);
       t.staleM1BeforeSec = 0;
       std::string eq, ref;
-      if (!removed || !newDayAfter(r, eq, ref)) continue;
+      int64_t evTs = 0;
+      if (!removed || !newDayAfter(r, eq, ref, &evTs)) continue;
+      if (sameMin && evTs / 60 != loss.msc / 1000 / 60) {
+        s.info(std::string("case ") + tag + " attempt " + std::to_string(attempt) + ": first tick " + fmtTime(evTs) +
+               " not in the minute of the loss - skipped");
+        continue;
+      }
       const double expect = atof(eq.c_str()) - pl;  // no EA position open: floating 0
       s.check(std::fabs(atof(ref.c_str()) - expect) < 0.02,
               std::string("case ") + tag + ": reference = equity - realized P/L of the day (credit counted, offline loss counted)",
@@ -1478,10 +1512,71 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
     }
     return false;
   };
-  bool caseB = lossRestart("B", false);
+  bool caseB = lossRestart("B", false, false);
   s.check(caseB, "case B observed (losing EA trade, state lost the same day, credit account)");
-  bool caseC = lossRestart("C", true);
+  bool caseC = lossRestart("C", true, false);
   s.check(caseC, "case C observed (as B with stale local M1 history at the restart)");
+  bool caseC2 = lossRestart("C2", true, true);
+  s.check(caseC2, "case C2 observed (as C, first tick in the same minute as the loss)");
+  // ---- E: broker bookkeeping deals on this symbol in the daily break (swap by reopening: OUT with the
+  //         swap/P&L and IN, DEAL_REASON_ROLLOVER at 00:00), EA back at 00:30: no evidence of a missed
+  //         day start (reference = equity at the first tick, no lock on the first tick)
+  bool caseE = false;
+  for (int attempt = 1; attempt <= 40 && !caseE; attempt++) {
+    bool ok = s.runUntil(s.S.endMsc() - 2 * DAY, [&](Terminal& tt) {
+      int x = tod(tt.nowMsc);
+      return x >= 23 * 3600 + 50 * 60 && x < 23 * 3600 + 55 * 60 && !isFriday(tt.nowMsc);
+    }, MIN);
+    if (!ok) break;
+    const int64_t day0 = t.nowMsc / 1000 / 86400;
+    s.runUntil(day0 * 86400 * 1000 + (23 * 3600 + 57 * 60) * 1000LL, [&](Terminal&) { return false; });
+    const int64_t r = s.eaNow();
+    const double estE = t.balance + t.credit;  // balance + credit at the day start, before the bookings
+    const int64_t midnight = (day0 + 1) * 86400 * 1000;
+    if (!s.S.restart(midnight + 30 * MIN - t.nowMsc, false, [&] {
+          for (int k = 0; k < 2; k++) {
+            Deal fd;
+            fd.ticket = t.nextDealTicket++;
+            fd.msc = midnight;
+            fd.type = k == 0 ? DEAL_TYPE_SELL : DEAL_TYPE_BUY;
+            fd.entry = k == 0 ? DEAL_ENTRY_OUT : DEAL_ENTRY_IN;
+            fd.reason = DEAL_REASON_ROLLOVER;
+            fd.magic = 0;
+            fd.positionId = 777777;
+            fd.volume = 0.10;
+            fd.price = 1800.0;
+            fd.profit = k == 0 ? -150.0 : 0.0;
+            fd.swap = k == 0 ? -5.0 : 0.0;
+            fd.symbol = t.cfg.sym.name;
+            fd.comment = "rollover";
+            t.balance += fd.profit + fd.swap;
+            fd.balanceAfter = t.balance;
+            t.dealIndex[fd.ticket] = t.deals.size();
+            t.deals.push_back(fd);
+          }
+        }))
+      break;
+    s.runUntil(s.S.endMsc(), [&](Terminal&) { return s.countEvents("NEW_DAY", r) > 0; }, MIN);
+    std::string eq, ref;
+    int64_t evTs = 0;
+    if (!newDayAfter(r, eq, ref, &evTs)) continue;
+    if (!(estE > atof(eq.c_str()) + 0.02)) {
+      s.info("case E attempt " + std::to_string(attempt) + ": balance estimate " + std::to_string(estE) +
+             " not above the equity " + eq + " at the first tick - skipped");
+      continue;
+    }
+    caseE = true;
+    s.info("case E: rollover deals at " + fmtTime(midnight / 1000) + ", first tick " + fmtTime(evTs));
+    s.check(eq == ref, "case E: NEW_DAY reference = equity at the first tick (rollover deals in the break do not count)",
+            "equity=" + eq + " reference=" + ref);
+    s.check(s.countEvents("LOCK_DAY", r) == 0 || [&] {
+              for (const Ev& e : s.events())
+                if (e.code == "LOCK_DAY" && e.ts >= r && e.ts <= evTs) return false;
+              return true;
+            }(),
+            "case E: no day lock on the first tick");
+  }
+  s.check(caseE, "case E observed (rollover bookkeeping deals in the daily break)");
   s.commonChecks();
   return s.finish();
 }

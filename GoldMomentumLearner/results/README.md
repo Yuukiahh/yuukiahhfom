@@ -66,10 +66,11 @@ Bootstrap, Modell-Updates, ausgelassene Signale, reale Kontozahlen und den Abgle
    Zufall gelernt hatten. Die t-Werte stammen aus der Prüfung im EA gegenüber der Basis:
    * **Seed 11**, Mai 2023: t = 3,98 bei TR, 2,46 bei FT. Diese Modelle sind im ganzen
      Abschlusstest aktiv und scheitern dort an (b) und (e).
-   * **Seed 12**: TR im Juli 2023 (t = 1,90), FT im Oktober 2024 (t = 1,78). Diese Modelle erfüllen
-     im Abschlusstest sogar (a)–(d), weil sie eine durch Kosten verlierende Basisstrategie meist
-     auslassen. Erst Kriterium (e) entlarvt das: Zufallsfilter, die gleich viele Signale nehmen, sind
-     genauso gut.
+   * **Seed 12**: TR im Juli 2023 (t = 1,90). FT ebenfalls im Juli 2023 (t = 1,66) und erneut im
+     Oktober 2024 (t = 1,78). Die im Abschlusstest aktiven Modelle (TR: Juli 2023, FT: Oktober 2024)
+     erfüllen dort sogar (a)–(d), weil sie eine durch Kosten verlierende Basisstrategie meist
+     auslassen. Erst Kriterium (e) entlarvt das: Sie sind nicht signifikant besser als Zufallsfilter,
+     die gleich viele Signale nehmen (p = 0,136 bei TR, 0,765 bei FT; Schwelle 0,05).
 
    Das Gate im EA allein ist also **kein** Beweis für einen Vorteil. Dafür ist der Abschlussbericht
    da.

@@ -2649,9 +2649,12 @@ double GML_FloatingPl()
    return f;
   }
 
-// true if the account history holds a buy/sell deal on this symbol in [from, before). Deals on other
-// symbols do not count: they can trade while this symbol is still closed (daily break, Monday open).
-bool GML_DealSince(const datetime from, const datetime before)
+// true if the account history holds a buy/sell deal on this symbol with time >= from and
+// time_msc < beforeMsc. Deals on other symbols do not count: they can trade while this symbol is
+// still closed (daily break, Monday open). Broker bookkeeping deals (swap by reopening, variation
+// margin, split) do not count either: they are booked at the rollover/clearing time, also while
+// this symbol is closed, and are no evidence that the symbol traded.
+bool GML_DealSince(const datetime from, const long beforeMsc)
   {
    if((long)from <= 0)
       return false;
@@ -2664,33 +2667,77 @@ bool GML_DealSince(const datetime from, const datetime before)
       if(dt == 0)
          continue;
       long tm = HistoryDealGetInteger(dt, DEAL_TIME);
-      if(tm < (long)from || tm >= (long)before)
+      long tmsc = HistoryDealGetInteger(dt, DEAL_TIME_MSC);
+      if(tmsc <= 0)
+         tmsc = tm * 1000;
+      if(tm < (long)from || tmsc >= beforeMsc)
          continue;
       if(HistoryDealGetString(dt, DEAL_SYMBOL) != _Symbol)
          continue;
       long typ = HistoryDealGetInteger(dt, DEAL_TYPE);
-      if(typ == (long)DEAL_TYPE_BUY || typ == (long)DEAL_TYPE_SELL)
-         return true;
+      if(typ != (long)DEAL_TYPE_BUY && typ != (long)DEAL_TYPE_SELL)
+         continue;
+      long rsn = HistoryDealGetInteger(dt, DEAL_REASON);
+      if(rsn == (long)DEAL_REASON_ROLLOVER || rsn == (long)DEAL_REASON_VMARGIN || rsn == (long)DEAL_REASON_SPLIT)
+         continue;
+      return true;
      }
    return false;
   }
 
-// true if this EA instance did not see the start of the period [ps, now): the period already had
-// activity on this symbol before the current minute - M1 bars, or deals on this symbol (the M1
-// history can still be stale right after a terminal start: newest local bar older than ps).
-// The first minute of the period never counts as missed: the equity now is the best estimate of the
-// equity at the first tick (fills on the session-open tick and the floating P/L carried over the
-// break are already in it, as for a running EA). Unknown (no bars yet) counts as missed.
-// Stale history and no deal on this symbol in the period still count as 'not missed', so a loss
-// while the EA was offline that is only floating (position still open) or on other symbols is not
-// added to the reference.
-bool GML_PeriodMissed(const datetime ps, const datetime now)
+// true if the trade sessions of this symbol (broker settings, known even while the local history is
+// still stale) have trading time in [from, to). No sessions defined: true.
+bool GML_SessionBetween(const datetime from, const datetime to)
+  {
+   long a = (long)from;
+   long b = (long)to;
+   if(b <= a)
+      return false;
+   if(!g_sessAny)
+      return true;
+   for(long day = a - (a % 86400); day < b; day += 86400)
+     {
+      int d = GML_DayOfWeek((datetime)day);
+      for(int k = 0; k < g_sessCnt[d]; k++)
+        {
+         long f = day + g_sessFrom[d * GML_MAX_SESS + k];
+         long e = day + g_sessTo[d * GML_MAX_SESS + k];
+         if(e > f)
+           {
+            if(f < b && e > a)
+               return true;
+           }
+         else
+           {
+            // session over midnight: [day, e) and [f, day + 86400)
+            if((day < b && e > a) || (f < b && day + 86400 > a))
+               return true;
+           }
+        }
+     }
+   return false;
+  }
+
+// true if this EA instance did not see the start of the period [ps, now): this symbol already traded
+// in the period before this tick - M1 bars before the current minute, or deals on this symbol before
+// the current tick (the M1 history can still be stale right after a terminal start: newest local bar
+// older than ps). If the session of this symbol opens only in the current minute (first trading
+// minute of the period), only deals before this minute count: a fill on the session-open tick is
+// already in the equity at the first tick, as for a running EA. The first minute of the period never
+// counts as missed. Unknown (no bars yet) counts as missed.
+// Stale history and no such deal still count as 'not missed', so a loss while the EA was offline
+// that is only floating (position still open), on other symbols, or realized in the opening minute
+// of the session is not added to the reference.
+bool GML_PeriodMissed(const datetime ps, const datetime now, const long nowMsc)
   {
    long cur = (long)now - ((long)now % 60);
    if(cur - 1 < (long)ps)
       return false;                 // the current minute is the first minute of the period
-   if(GML_DealSince(ps, (datetime)cur))
-      return true;                  // this symbol traded before the current minute
+   long beforeMsc = cur * 1000;
+   if(GML_SessionBetween(ps, (datetime)cur))
+      beforeMsc = nowMsc;
+   if(GML_DealSince(ps, beforeMsc))
+      return true;                  // this symbol traded in the period before this tick
    MqlRates pr[];
    int got = CopyRates(_Symbol, PERIOD_M1, (datetime)(cur - 1), 1, pr);
    if(got != 1)
@@ -2698,7 +2745,7 @@ bool GML_PeriodMissed(const datetime ps, const datetime now)
    return ((long)pr[0].time >= (long)ps);
   }
 
-void GML_UpdatePeriods(const datetime now)
+void GML_UpdatePeriods(const datetime now, const long nowMsc)
   {
    if((long)now <= 0)
       return;
@@ -2719,7 +2766,7 @@ void GML_UpdatePeriods(const datetime now)
       double pl = 0.0;
       int own = 0;
       bool hist = GML_HistorySince(ds, pl, own);
-      if(hist && firstTick && GML_PeriodMissed(ds, now))
+      if(hist && firstTick && GML_PeriodMissed(ds, now, nowMsc))
         {
          double est = eq - GML_FloatingPl() - pl;
          if(est > ref)
@@ -2739,7 +2786,7 @@ void GML_UpdatePeriods(const datetime now)
       double refW = eq;
       double plW = 0.0;
       int ownW = 0;
-      if(firstTick && GML_PeriodMissed(ws, now) && GML_HistorySince(ws, plW, ownW))
+      if(firstTick && GML_PeriodMissed(ws, now, nowMsc) && GML_HistorySince(ws, plW, ownW))
         {
          double estW = eq - GML_FloatingPl() - plW;
          if(estW > refW)
@@ -5522,7 +5569,7 @@ void GML_ProcessLiveTick(const MqlTick &t)
    if(t.bid <= 0.0 || t.ask <= 0.0)
       return;
    long msc = GML_TickMsc(t);
-   GML_UpdatePeriods(t.time);
+   GML_UpdatePeriods(t.time, msc);
    GML_CheckFrozenSnapshot(t.time);
    GML_ManagePositions(t);
    if((long)t.time != (long)g_lastPosScan)
