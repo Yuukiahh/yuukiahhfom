@@ -31,7 +31,7 @@
 // Constants
 //--------------------------------------------------------------------
 #define EA_NAME        "XAU Adaptive Scalper"
-#define EA_VERSION     "1.10"
+#define EA_VERSION     "1.20"
 #define NUM_ARMS       8            // learning arms
 #define NEWS_ARM       8            // index of the news-straddle definition
 #define NUM_DEFS       9            // learning arms + news straddle
@@ -46,7 +46,7 @@
 #define MAXTRACK       16
 #define REQBUF         64
 #define FILE_SIG       1480676146
-#define FILE_VER       4
+#define FILE_VER       5
 #define PRIOR_W        20.0         // pseudo-trades of the skeptical prior
 #define PRIOR_MU       -0.05        // prior expectation in R (slightly negative)
 #define SD_FLOOR       0.5          // minimum standard deviation in R
@@ -133,10 +133,11 @@ input int    InpStraddleMaxHoldMin = 15;     // Max. Haltedauer News-Trade (Minu
 
 input group "=== Lern-Engine ==="
 input bool   InpLearningGate       = true;   // Live nur Strategien mit nachgewiesenem Vorteil
-input bool   InpWarmupMinLot       = true;   // Waehrend der Lernphase mit Mindest-Lot handeln
-input int    InpMinShadowTrades    = 40;     // Min. Schatten-Trades vor Live-Freigabe
-input double InpMinEdgeR           = 0.0;    // Min. vorsichtig geschaetzter Vorteil (in R)
-input double InpConfidenceZ        = 0.75;   // Vorsichts-Faktor (hoeher = vorsichtiger)
+input bool   InpWarmupMinLot       = false;  // Lernphase: mit Mindest-Lot live handeln (kostet Geld!)
+input int    InpWarmupMaxPerDay    = 3;      // Lernphase: max. Mindest-Lot-Trades pro Tag
+input int    InpMinShadowTrades    = 100;    // Min. Schatten-Trades vor Live-Freigabe
+input double InpMinEdgeR           = 0.02;   // Min. vorsichtig geschaetzter Vorteil (in R)
+input double InpConfidenceZ        = 1.5;    // Vorsichts-Faktor (hoeher = vorsichtiger)
 input double InpHalfLifeDays       = 10.0;   // Gedaechtnis: Halbwertszeit in Tagen
 input bool   InpSessionFilter      = true;   // Sitzungen mit negativer Statistik sperren
 input bool   InpSaveLearning       = true;   // Gelerntes speichern (bleibt nach Neustart)
@@ -148,7 +149,7 @@ input bool   InpUseSqueeze         = true;   // Squeeze-Straddle (Buy-Stop + Sel
 input bool   InpUseImpulse         = true;   // Tick-Impuls (schnelle Bewegungen)
 input bool   InpUsePullback        = true;   // Trend-Pullback
 input ENUM_XAS_IMPEXEC InpImpulseExec = XAS_IMP_MARKET; // Ausfuehrung Tick-Impuls
-input double InpStopScale          = 1.0;    // Multiplikator fuer alle Stops und Ziele
+input double InpStopScale          = 2.0;    // Multiplikator fuer alle Stops und Ziele (groesser = weniger Kostenanteil)
 input int    InpAtrPeriod          = 14;     // ATR-Periode (M1)
 input int    InpTrendEmaPeriod     = 50;     // Trend-EMA-Periode (M15)
 input int    InpRsiPeriod          = 7;      // RSI-Periode fuer Pullback (M1)
@@ -227,6 +228,8 @@ struct TrackedPos
    double            slip;
    double            spread;
    bool              adopted;
+   bool              forced;       // closed by a risk rule -> no execution pair
+   int               slFail;       // failed attempts to attach a stop-loss
    datetime          openTime;
    datetime          lastModify;
    datetime          lastClose;
@@ -268,6 +271,8 @@ int        g_reqHead = 0;
 int        g_reqToday = 0;
 datetime   g_backoffUntil = 0;
 datetime   g_pendFailUntil = 0;
+bool       g_mayHaveDropped = false;  // a blocking call may have hidden ticks
+datetime   g_lastSweep = 0;
 
 // environment
 bool       g_isTester  = false;
@@ -304,6 +309,8 @@ bool       g_virtOK    = false;
 bool       g_liveOK    = false;
 bool       g_forceFlat = false;
 bool       g_inNews    = false;
+bool       g_newsFlat  = false;   // AVOID mode: news is due within 2 minutes -> be flat
+bool       g_rollFlat  = false;   // daily rollover (spreads explode) -> be flat
 string     g_reason    = "";
 int        g_liveArm   = -1;
 bool       g_warmup    = false;   // live arm is not proven yet -> minimum lot only
@@ -344,6 +351,7 @@ bool       g_dayLocked = false;
 int        g_dayKey = 0;
 double     g_dayStartEq = 0.0;
 int        g_tradesToday = 0;
+int        g_warmTradesToday = 0;
 int        g_consecLoss = 0;
 datetime   g_lossPauseUntil = 0;
 
@@ -389,9 +397,9 @@ void SetArm(const int i, const string nm, const int fam, const int lb,
 void InitArms()
   {
    //      idx name      family        lb    entry buf   SL   TP   BE(R) trSt trDi hold trend
-   SetArm(0, "SQZ15",  FAM_SQUEEZE,  15,  1.00, 0.15, 1.0, 1.6, 0.6, 1.0, 0.6,  30, false);
-   SetArm(1, "SQZ30T", FAM_SQUEEZE,  30,  0.90, 0.20, 1.4, 3.0, 0.5, 1.4, 0.9,  60, true);
-   SetArm(2, "SQZ10",  FAM_SQUEEZE,  10,  1.10, 0.10, 0.8, 1.0, 0.0, 0.0, 0.0,  15, false);
+   SetArm(0, "SQZ15",  FAM_SQUEEZE,  15,  0.80, 0.15, 1.0, 1.6, 0.6, 1.0, 0.6,  30, false);
+   SetArm(1, "SQZ30T", FAM_SQUEEZE,  30,  0.80, 0.20, 1.4, 3.0, 0.5, 1.4, 0.9,  60, true);
+   SetArm(2, "SQZ10",  FAM_SQUEEZE,  10,  0.78, 0.10, 0.8, 1.0, 0.0, 0.0, 0.0,  15, false);
    SetArm(3, "IMP20",  FAM_IMPULSE,  20,  1.00, 0.00, 0.8, 1.2, 0.5, 0.6, 0.4,   5, false);
    SetArm(4, "IMP60",  FAM_IMPULSE,  60,  1.80, 0.00, 1.0, 2.5, 0.5, 1.0, 0.6,  10, false);
    SetArm(5, "IMP30T", FAM_IMPULSE,  30,  1.30, 0.00, 0.9, 1.8, 0.5, 0.8, 0.5,   8, true);
@@ -798,17 +806,15 @@ double ArmMean(const int k)
    return((g_st[k].sR + PRIOR_W * PRIOR_MU) / (g_st[k].sW + PRIOR_W));
   }
 
+// standard error of the shrunk mean; the prior also carries a variance of 1 R^2,
+// so a handful of lucky trades cannot produce a tiny error estimate
 double ArmSE(const int k)
   {
    double w = g_st[k].sW;
-   double sd = SD_FLOOR;
-   if(w > 1.0)
-     {
-      double raw = g_st[k].sR / w;
-      double var = g_st[k].sR2 / w - raw * raw;
-      sd = MathSqrt(MathMax(var, SD_FLOOR * SD_FLOOR));
-     }
-   return(sd / MathSqrt(w + PRIOR_W));
+   double m = ArmMean(k);
+   double ex2 = (g_st[k].sR2 + PRIOR_W * (1.0 + PRIOR_MU * PRIOR_MU)) / (w + PRIOR_W);
+   double var = MathMax(ex2 - m * m, SD_FLOOR * SD_FLOOR);
+   return(MathSqrt(var) / MathSqrt(w + PRIOR_W));
   }
 
 // cautious score = lower confidence bound of the expected net R per trade
@@ -823,7 +829,19 @@ bool ArmGated(const int k)
       return(false);
    if(!InpLearningGate)
       return(true);
-   return(g_st[k].nTotal >= InpMinShadowTrades && ArmScore(k) >= InpMinEdgeR);
+   // nTotal counts all trades ever, sW only the recent (time-weighted) ones:
+   // both must be large enough, so an old sample cannot unlock an arm alone
+   return(g_st[k].nTotal >= InpMinShadowTrades &&
+          g_st[k].sW >= 0.5 * InpMinShadowTrades &&
+          ArmScore(k) >= InpMinEdgeR);
+  }
+
+// may arm k be the warm-up arm? (not confidently losing)
+bool WarmupCandidate(const int k)
+  {
+   if(!ArmEnabled(k) || g_st[k].nTotal < 10)
+      return(false);
+   return(ArmMean(k) + InpConfidenceZ * ArmSE(k) - ExecPenalty() >= 0.0);
   }
 
 bool SessionBlocked(const int fam, const int s)
@@ -857,7 +875,9 @@ bool ArmTradeOK(const int k)
   {
    if(ArmLiveOK(k))
       return(true);
-   return(g_warmup && k == g_liveArm && ArmEnabled(k) && !SessionBlocked(g_def[k].family, g_sess));
+   return(g_warmup && k == g_liveArm && WarmupCandidate(k) &&
+          g_warmTradesToday < MathMax(0, InpWarmupMaxPerDay) &&
+          !SessionBlocked(g_def[k].family, g_sess));
   }
 
 // position-size multiplier that grows with the statistical confidence of the arm
@@ -1036,10 +1056,11 @@ void SaveLearning()
          WriteD(h, g_ssR[f][s], cs);
          WriteD(h, g_ssR2[f][s], cs);
         }
-   WriteD(h, g_execPen, cs);
-   WriteI(h, g_execN, cs);
+   // the tester cannot measure real execution or commission: never pass those on
+   WriteD(h, g_isTester ? 0.0 : g_execPen, cs);
+   WriteI(h, g_isTester ? 0 : g_execN, cs);
    WriteD(h, g_commissionPerLot, cs);
-   WriteI(h, g_commMeasured ? 1 : 0, cs);
+   WriteI(h, (g_commMeasured && !g_isTester) ? 1 : 0, cs);
    FileWriteDouble(h, cs);
    FileClose(h);
    // replace the old file in one step, so a crash never leaves a half-written file
@@ -1119,13 +1140,18 @@ bool LoadLearning()
       g_commissionPerLot = comm;
       g_commMeasured = true;
      }
-   // knowledge from a tester pre-training (or a long break) is aged by at most 3 days
-   if(!g_isTester)
+   datetime now = TimeCurrent();
+   // a tester run that starts before the time stored in the file would replay
+   // the same period with knowledge from its future: start fresh instead
+   if(g_isTester && g_lastDecay > now)
      {
-      datetime now = TimeCurrent();
-      if(g_lastDecay > 0 && SecondsBetween(now, g_lastDecay) > MAX_LOAD_AGE)
-         g_lastDecay = now - MAX_LOAD_AGE;
+      ResetAllLearning();
+      PrintFormat("%s: Lerndatei stammt aus einem spaeteren Zeitraum - im Tester nicht verwendet.", EA_NAME);
+      return(false);
      }
+   // knowledge from a tester pre-training (or a long break) is aged by at most 3 days
+   if(g_lastDecay > 0 && SecondsBetween(now, g_lastDecay) > MAX_LOAD_AGE)
+      g_lastDecay = now - MAX_LOAD_AGE;
    PrintFormat("%s: Gelerntes geladen (Common\\Files\\%s)", EA_NAME, fn);
    return(true);
   }
@@ -1164,11 +1190,14 @@ void LoadNews()
    datetime now = TimeTradeServer();
    MqlCalendarValue vals[];
    ResetLastError();
-   if(!CalendarValueHistory(vals, now - 6 * 3600, now + 36 * 3600, NULL, "USD"))
+   int got = CalendarValueHistory(vals, now - 6 * 3600, now + 36 * 3600, NULL, "USD");
+   int err = GetLastError();
+   if(got < 0 || (got == 0 && err != 0))
      {
-      if(InpVerbose)
-         PrintFormat("%s: Wirtschaftskalender nicht verfuegbar (Fehler %d)", EA_NAME, GetLastError());
-      g_newsLastLoad = now;
+      // keep the previous list and try again in about 5 minutes
+      if(InpVerbose || !g_newsLoaded)
+         PrintFormat("%s: Wirtschaftskalender nicht verfuegbar (Fehler %d) - neuer Versuch in 5 Min.", EA_NAME, err);
+      g_newsLastLoad = now - 600;
       return;
      }
    ArrayResize(g_newsTime, 0);
@@ -1231,6 +1260,16 @@ bool NewsWindow(const datetime now)
    return(false);
   }
 
+// is a relevant news release due within the next sec seconds?
+bool NewsImminent(const datetime now, const int sec)
+  {
+   int n = ArraySize(g_newsTime);
+   for(int i = 0; i < n; i++)
+      if(now >= g_newsTime[i] - sec && now <= g_newsTime[i])
+         return(true);
+   return(false);
+  }
+
 int NextNewsIndex(const datetime now, const int afterSec)
   {
    int n = ArraySize(g_newsTime);
@@ -1252,6 +1291,10 @@ bool ReqBudgetOK(const datetime now)
 
 void ReqCount(const uint retcode)
   {
+   g_mayHaveDropped = true;
+   // requests the terminal refused locally never reached the broker
+   if(retcode == 0 || retcode == TRADE_RETCODE_CLIENT_DISABLES_AT)
+      return;
    g_reqToday++;
    if(retcode == TRADE_RETCODE_TOO_MANY_REQUESTS)
       g_backoffUntil = TimeCurrent() + 10;
@@ -1304,6 +1347,14 @@ void DetectFilling()
 
    long om = SymbolInfoInteger(_Symbol, SYMBOL_ORDER_MODE);
    g_stopOrdersAllowed = ((om & SYMBOL_ORDER_STOP) != 0);
+  }
+
+// may this EA send orders right now? (Algo Trading button, EA setting, account)
+bool AlgoOn()
+  {
+   return(TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) != 0 &&
+          MQLInfoInteger(MQL_TRADE_ALLOWED) != 0 &&
+          AccountInfoInteger(ACCOUNT_TRADE_EXPERT) != 0);
   }
 
 bool RetcodeOK(const uint rc)
@@ -1572,10 +1623,15 @@ void DeleteAllOurPendings()
          ty == ORDER_TYPE_BUY_LIMIT || ty == ORDER_TYPE_SELL_LIMIT)
          DeletePending(tk);
      }
-   g_lpBuy = 0;
-   g_lpSell = 0;
-   g_stBuy = 0;
-   g_stSell = 0;
+   // forget a ticket only when the order is really gone (a failed delete is retried later)
+   if(g_lpBuy != 0 && !OrderSelect(g_lpBuy))
+      g_lpBuy = 0;
+   if(g_lpSell != 0 && !OrderSelect(g_lpSell))
+      g_lpSell = 0;
+   if(g_stBuy != 0 && !OrderSelect(g_stBuy))
+      g_stBuy = 0;
+   if(g_stSell != 0 && !OrderSelect(g_stSell))
+      g_stSell = 0;
   }
 
 //+------------------------------------------------------------------+
@@ -1626,8 +1682,8 @@ double CalcLots(const double slDist, const double riskMoney)
       step = 0.01;
    if(vmin <= 0.0)
       vmin = step;
-   lots = MathFloor(lots / step + 1e-7) * step;
    lots = MathMin(lots, MathMin(vmax, InpMaxLot));
+   lots = MathFloor(lots / step + 1e-7) * step;   // after the cap, so the result stays on the step grid
    if(lots < vmin - 1e-9)
      {
       // the minimum lot is allowed only if it does not exceed the risk budget by more than 25 %
@@ -1692,6 +1748,7 @@ void CheckNewDay(const datetime now)
       g_dayStartEq  = GlobalVariableGet(GV("dayEq"));
       g_tradesToday = GlobalVariableCheck(GV("trades")) ? (int)GlobalVariableGet(GV("trades")) : 0;
       g_reqToday    = GlobalVariableCheck(GV("req")) ? (int)GlobalVariableGet(GV("req")) : 0;
+      g_warmTradesToday = GlobalVariableCheck(GV("wtrades")) ? (int)GlobalVariableGet(GV("wtrades")) : 0;
       g_dayLocked   = GlobalVariableCheck(GV("dlock")) && (int)GlobalVariableGet(GV("dlock")) == key;
      }
    else
@@ -1699,11 +1756,19 @@ void CheckNewDay(const datetime now)
       g_dayStartEq  = eq;
       g_tradesToday = 0;
       g_reqToday    = 0;
+      g_warmTradesToday = 0;
       g_dayLocked   = false;
+      // the losing-streak halving only applies within one day; otherwise a deep drawdown
+      // (throttle 0.25 x halving 0.5) can push even the minimum lot over the risk budget
+      // and the EA would never trade again (no trade -> no win -> no reset)
+      g_consecLoss = 0;
+      GlobalVariableSet(GV("closs"), 0.0);
       GlobalVariableSet(GV("day"), (double)key);
       GlobalVariableSet(GV("dayEq"), eq);
       GlobalVariableSet(GV("trades"), 0.0);
+      GlobalVariableSet(GV("wtrades"), 0.0);
       GlobalVariableSet(GV("req"), 0.0);
+      GlobalVariablesFlush();
       if(!firstCall)
          PrintLearningReport();
      }
@@ -1722,6 +1787,7 @@ void UpdateRiskState()
       if(g_peak > g_peakWritten * 1.001)
         {
          GlobalVariableSet(GV("peak"), g_peak);
+         GlobalVariablesFlush();
          g_peakWritten = g_peak;
         }
      }
@@ -1730,6 +1796,7 @@ void UpdateRiskState()
      {
       g_ddLocked = true;
       GlobalVariableSet(GV("ddlock"), 1.0);
+      GlobalVariablesFlush();
       PrintFormat("%s: NOT-STOPP - maximaler Drawdown von %.1f%% erreicht. Handel gestoppt.", EA_NAME, InpMaxDrawdownPercent);
       if(!g_isTester)
          Alert(EA_NAME, ": NOT-STOPP - maximaler Drawdown erreicht. Handel gestoppt.");
@@ -1743,6 +1810,7 @@ void UpdateRiskState()
         {
          g_dayLocked = true;
          GlobalVariableSet(GV("dlock"), (double)g_dayKey);
+         GlobalVariablesFlush();
          PrintFormat("%s: Tageslimit erreicht (%s, Tages-P/L %.2f). Pause bis morgen.",
                      EA_NAME, (hitLoss ? "Verlust" : "Gewinnziel"), dayPL);
         }
@@ -1801,9 +1869,12 @@ void EvaluateFilters(const MqlTick &t, const datetime gmt)
    if(diff < -720)
       diff += 1440;
    bool rollover = (InpRolloverPauseMin > 0 && diff >= -InpRolloverPauseMin && diff <= 2 * InpRolloverPauseMin + 15);
+   // open learning-arm trades are closed 5 minutes before the rollover (spread spikes hit the stops)
+   g_rollFlat = (InpRolloverPauseMin > 0 && diff >= -5 && diff <= 2 * InpRolloverPauseMin + 15);
 
    double spread = t.ask - t.bid;
-   bool spreadOK = (spread <= InpMaxSpreadUSD);
+   // the absolute cap grows with the gold price (0.012 % of the price, e.g. 0.60 at 5000)
+   bool spreadOK = (spread <= MathMax(InpMaxSpreadUSD, 0.00012 * t.bid));
    // relative filter: a sudden spread spike (news, rollover, thin market) blocks new trades
    if(InpMaxSpreadToAvg > 0.0 && g_spreadAvg > 0.0 && spread > InpMaxSpreadToAvg * g_spreadAvg)
       spreadOK = false;
@@ -1811,6 +1882,7 @@ void EvaluateFilters(const MqlTick &t, const datetime gmt)
 
    g_inNews = NewsWindow(t.time);
    bool newsOK = !(InpNewsMode == XAS_NEWS_AVOID && g_inNews);
+   g_newsFlat = (InpNewsMode == XAS_NEWS_AVOID && NewsImminent(t.time, 120));
 
    g_forceFlat = friClose || weekend || ((g_dayLocked || g_ddLocked) && InpCloseOnLimit);
 
@@ -1884,6 +1956,13 @@ void ShadowManage(const int k, const MqlTick &t)
    double unit = g_st[k].vUnit;
    double px = (dir > 0) ? t.bid : t.ask;
 
+   // news is due (AVOID mode) or the rollover is near: the live trade is closed, so the shadow trade is too
+   if(g_newsFlat || g_rollFlat)
+     {
+      ShadowClose(k, px, t);
+      return;
+     }
+
    // stop-loss: filled at the current price (includes gap slippage)
    if((dir > 0 && px <= g_st[k].vSL) || (dir < 0 && px >= g_st[k].vSL))
      {
@@ -1951,21 +2030,29 @@ void ShadowPendingCheck(const int k, const MqlTick &t)
      {
       double fill = t.ask + InpShadowSlipUSD;
       double p = g_st[k].pBuy;
+      double sl = p - g_st[k].pSlDist;
+      if(fill - sl > 1.2 * g_st[k].pSlDist)     // same slippage rule as AdoptPosition
+         sl = fill - g_st[k].pSlDist;
       g_st[k].pActive = false;
-      ShadowOpen(k, 1, fill, p - g_st[k].pSlDist, p + g_st[k].pTpDist, g_st[k].pUnit, t);
+      ShadowOpen(k, 1, fill, sl, p + g_st[k].pTpDist, g_st[k].pUnit, t);
       return;
      }
    if(g_st[k].pSell > 0.0 && t.bid <= g_st[k].pSell)
      {
       double fill = t.bid - InpShadowSlipUSD;
       double p = g_st[k].pSell;
+      double sl = p + g_st[k].pSlDist;
+      if(sl - fill > 1.2 * g_st[k].pSlDist)
+         sl = fill + g_st[k].pSlDist;
       g_st[k].pActive = false;
-      ShadowOpen(k, -1, fill, p + g_st[k].pSlDist, p - g_st[k].pTpDist, g_st[k].pUnit, t);
+      ShadowOpen(k, -1, fill, sl, p - g_st[k].pTpDist, g_st[k].pUnit, t);
      }
   }
 
 void ShadowSqueezeSetup(const int k, const MqlTick &t)
   {
+   double oldBuy  = g_st[k].pActive ? g_st[k].pBuy : 0.0;
+   double oldSell = g_st[k].pActive ? g_st[k].pSell : 0.0;
    g_st[k].pActive = false;
    g_st[k].pBuy = 0.0;
    g_st[k].pSell = 0.0;
@@ -1986,7 +2073,8 @@ void ShadowSqueezeSetup(const int k, const MqlTick &t)
    if(t.ask - t.bid > InpMaxSpreadToStop * slDist)
       return;
    double buf  = g_def[k].bufferK * g_V;
-   double buy  = hh + buf;
+   // bar highs/lows are bid prices, a buy-stop triggers on the ask: add the spread
+   double buy  = hh + buf + MathMax(t.ask - t.bid, g_spreadAvg);
    double sell = ll - buf;
    if(g_def[k].trend)
      {
@@ -2005,6 +2093,13 @@ void ShadowSqueezeSetup(const int k, const MqlTick &t)
       sell = 0.0;
    if(buy <= 0.0 && sell <= 0.0)
       return;
+   // hysteresis: tiny level changes from bar to bar do not move the order
+   // (every change is a broker request)
+   double hyst = MathMax(0.10 * slDist, 2.0 * TickSize());
+   if(buy > 0.0 && oldBuy > 0.0 && MathAbs(buy - oldBuy) < hyst && oldBuy >= t.ask + minD)
+      buy = oldBuy;
+   if(sell > 0.0 && oldSell > 0.0 && MathAbs(sell - oldSell) < hyst && oldSell <= t.bid - minD)
+      sell = oldSell;
    g_st[k].pActive = true;
    g_st[k].pBuy    = (buy > 0.0) ? RoundPrice(buy) : 0.0;
    g_st[k].pSell   = (sell > 0.0) ? RoundPrice(sell) : 0.0;
@@ -2017,6 +2112,29 @@ void ShadowImpulseCheck(const int k, const MqlTick &t)
   {
    if(g_V <= 0.0)
       return;
+   if(InpImpulseExec == XAS_IMP_PENDING)
+     {
+      // pending mode: the shadow keeps a virtual stop order that moves with exactly the
+      // rule the live order follows; ShadowPendingCheck handles the trigger
+      double wb, ws, sd, td, u;
+      ImpulseDesired(k, t, wb, ws, sd, td, u);
+      double step = MathMax(0.5 * g_def[k].entryK * g_V, 2.0 * TickSize());
+      if(wb <= 0.0)
+         g_st[k].pBuy = 0.0;
+      else
+         if(g_st[k].pBuy <= 0.0 || MathAbs(wb - g_st[k].pBuy) >= step)
+            g_st[k].pBuy = RoundPrice(wb);
+      if(ws <= 0.0)
+         g_st[k].pSell = 0.0;
+      else
+         if(g_st[k].pSell <= 0.0 || MathAbs(ws - g_st[k].pSell) >= step)
+            g_st[k].pSell = RoundPrice(ws);
+      g_st[k].pSlDist = sd;
+      g_st[k].pTpDist = td;
+      g_st[k].pUnit   = u;
+      g_st[k].pActive = (g_st[k].pBuy > 0.0 || g_st[k].pSell > 0.0);
+      return;
+     }
    long from = t.time_msc - (long)g_def[k].lookback * 1000;
    if(g_st[k].anchorMsc > from)
       from = g_st[k].anchorMsc;
@@ -2156,6 +2274,8 @@ int TrackGet(const long posId, const bool create)
    g_track[slot].slip       = 0.0;
    g_track[slot].spread     = 0.0;
    g_track[slot].adopted    = false;
+   g_track[slot].forced     = false;
+   g_track[slot].slFail     = 0;
    g_track[slot].openTime   = TimeCurrent();
    g_track[slot].lastModify = 0;
    g_track[slot].lastClose  = 0;
@@ -2250,7 +2370,11 @@ void ManagePosition(const int j, const ulong ticket, const MqlTick &t)
   {
    if(!PositionSelectByTicket(ticket))
       return;
-   int dir = g_track[j].dir;
+   // nothing can be sent while Algo Trading is off: do not burn requests
+   if(!g_isTester && !AlgoOn())
+      return;
+   int dir = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
+   g_track[j].dir = dir;
    int arm = g_track[j].arm;
    double open = PositionGetDouble(POSITION_PRICE_OPEN);
    double sl = PositionGetDouble(POSITION_SL);
@@ -2259,13 +2383,18 @@ void ManagePosition(const int j, const ulong ticket, const MqlTick &t)
    double unit = g_track[j].unit;
    double minD = MinStopDist();
 
-   // 1) forced exit (Friday close, weekend, limits)
-   if(g_forceFlat)
+   // 1) forced exit (Friday close, weekend, limits) and - for the learning arms - before news
+   bool newsExit = ((g_newsFlat || g_rollFlat) && arm >= 0 && arm < NUM_ARMS);
+   if(g_forceFlat || newsExit)
      {
       if(SecondsBetween(t.time, g_track[j].lastClose) >= 2)
         {
          g_track[j].lastClose = t.time;
-         ClosePosition(ticket, "Limit/Wochenende");
+         // a risk-rule exit is not an execution difference: no live/shadow pair
+         // (the news exit is part of the strategy, the shadow closes at the same moment)
+         if(!newsExit)
+            g_track[j].forced = true;
+         ClosePosition(ticket, newsExit ? (g_newsFlat ? "vor News" : "vor Tageswechsel") : "Limit/Wochenende");
         }
       return;
      }
@@ -2283,13 +2412,14 @@ void ManagePosition(const int j, const ulong ticket, const MqlTick &t)
    if(sl <= 0.0)
      {
       double nsl = open - dir * g_track[j].risk;
-      if(dir * (px - nsl) <= minD)
+      // price is already beyond the intended stop, or the stop was refused three times: exit now
+      if(dir * (px - nsl) <= minD || g_track[j].slFail >= 3)
         {
-         // price is already beyond the intended stop - exit now
          if(SecondsBetween(t.time, g_track[j].lastClose) >= 2)
            {
             g_track[j].lastClose = t.time;
-            ClosePosition(ticket, "Stop ohne SL");
+            g_track[j].forced = true;
+            ClosePosition(ticket, (g_track[j].slFail >= 3) ? "SL nicht setzbar" : "Stop ohne SL");
            }
          return;
         }
@@ -2298,10 +2428,11 @@ void ManagePosition(const int j, const ulong ticket, const MqlTick &t)
          ntp = RoundPrice(open + dir * g_def[arm].tpK * unit);
       if(ntp > 0.0 && dir * (ntp - px) <= minD)
          ntp = 0.0;
-      if(SecondsBetween(t.time, g_track[j].lastModify) >= 1)
+      if(SecondsBetween(t.time, g_track[j].lastModify) >= 2)
         {
          g_track[j].lastModify = t.time;
-         ModifySLTP(ticket, RoundPrice(nsl), ntp);
+         if(!ModifySLTP(ticket, RoundPrice(nsl), ntp))
+            g_track[j].slFail++;
         }
       return;
      }
@@ -2333,7 +2464,8 @@ void ManagePosition(const int j, const ulong ticket, const MqlTick &t)
       if(!frozen)
         {
          g_track[j].lastModify = t.time;
-         ModifySLTP(ticket, newSL, tp);
+         if(!ModifySLTP(ticket, newSL, tp))
+            g_track[j].lastModify = t.time + 10;   // rejected: wait about 10 s before the next try
         }
      }
   }
@@ -2378,9 +2510,15 @@ void LiveManage(const MqlTick &t)
             worst = tk;
            }
         }
-      if(worst != 0)
+      if(worst != 0 && (g_isTester || AlgoOn()))
         {
          g_lastDupClose = t.time;
+         if(PositionSelectByTicket(worst))
+           {
+            int jw = TrackGet(PositionGetInteger(POSITION_IDENTIFIER), false);
+            if(jw >= 0)
+               g_track[jw].forced = true;
+           }
          ClosePosition(worst, "Doppel-Ausloesung");
         }
      }
@@ -2390,6 +2528,8 @@ void LiveMarketEntry(const int k, const int dir, const double slDist, const doub
   {
    if(!g_liveOK || !ArmTradeOK(k) || g_posCount > 0)
       return;
+   if(!ReqBudgetOK(TimeCurrent()))
+      return;   // backoff after "too many requests" or the daily request budget is used up
    if(g_lpBuy != 0 || g_lpSell != 0 || g_stBuy != 0 || g_stSell != 0)
       return;
    double lots = LotsFor(k, slDist);
@@ -2429,8 +2569,14 @@ void ImpulseDesired(const int k, const MqlTick &t, double &buy, double &sell, do
    if(t.ask - t.bid > InpMaxSpreadToStop * slDist)
       return;
    double minD = MinStopDist();
-   buy  = MathMax(minAsk + D, t.ask + minD);
-   sell = MathMin(maxBid - D, t.bid - minD);
+   // the order sits at the trigger level; if the market is already closer than the
+   // broker minimum, wait (do not chase the price with a worse order)
+   buy  = minAsk + D;
+   sell = maxBid - D;
+   if(buy < t.ask + minD)
+      buy = 0.0;
+   if(sell > t.bid - minD)
+      sell = 0.0;
    if(g_def[k].trend)
      {
       if(g_trend > 0)
@@ -2459,8 +2605,14 @@ void SyncSide(const int dir, const double want, const double slDist, const doubl
   {
    ulong ticket = (dir > 0) ? g_lpBuy : g_lpSell;
    double fz = FreezeLevelDist();
+   // nothing can be sent while Algo Trading is off: do not burn requests
+   if(!g_isTester && !AlgoOn())
+      return;
+   // daily request budget used up: an order that can no longer follow the shadow is removed
+   bool budgetGone = (g_reqToday >= InpMaxRequestsPerDay);
+   datetime lastTouch = (dir > 0) ? g_lpBuyMod : g_lpSellMod;
 
-   if(want <= 0.0)
+   if(want <= 0.0 || budgetGone)
      {
       if(ticket == 0)
          return;
@@ -2469,10 +2621,16 @@ void SyncSide(const int dir, const double want, const double slDist, const doubl
          ClearPendingTicket(dir);
          return;
         }
+      if(SecondsBetween(t.time, lastTouch) < 2 || t.time < g_backoffUntil)
+         return;   // at most one delete attempt every 2 seconds
       double cur = OrderGetDouble(ORDER_PRICE_OPEN);
       double distToMarket = (dir > 0) ? cur - t.ask : t.bid - cur;
       if(fz > 0.0 && distToMarket <= fz)
          return;   // frozen, cannot be deleted right now
+      if(dir > 0)
+         g_lpBuyMod = t.time;
+      else
+         g_lpSellMod = t.time;
       if(DeletePending(ticket))
          ClearPendingTicket(dir);
       return;
@@ -2527,7 +2685,7 @@ void SyncSide(const int dir, const double want, const double slDist, const doubl
    if(!priceChanged && !slChanged)
       return;
    datetime lastMod = (dir > 0) ? g_lpBuyMod : g_lpSellMod;
-   if(SecondsBetween(t.time, lastMod) < 1)
+   if(SecondsBetween(t.time, lastMod) < 1 || t.time < g_pendFailUntil)
       return;
    double distToMarket = (dir > 0) ? cur - t.ask : t.bid - cur;
    if(fz > 0.0 && distToMarket <= fz)
@@ -2551,7 +2709,8 @@ void SyncSide(const int dir, const double want, const double slDist, const doubl
          ClearPendingTicket(dir);
       return;
      }
-   ModifyPending(ticket, dir, want, slDist, tpDist);
+   if(!ModifyPending(ticket, dir, want, slDist, tpDist))
+      g_pendFailUntil = t.time + 30;   // back off after a rejected change
   }
 
 void LivePendingSync(const MqlTick &t)
@@ -2570,24 +2729,14 @@ void LivePendingSync(const MqlTick &t)
    if(armActive && g_st[k].vActive && (g_lpBuy != 0 || g_lpSell != 0) &&
       SecondsBetween(t.time, g_st[k].vOpen) < 30)
       return;
-   if(armActive)
+   // live orders copy the virtual (shadow) orders exactly, for both families
+   if(armActive && g_st[k].pActive && !g_st[k].vActive)
      {
-      if(g_def[k].family == FAM_SQUEEZE)
-        {
-         if(g_st[k].pActive && !g_st[k].vActive)
-           {
-            wantBuy  = g_st[k].pBuy;
-            wantSell = g_st[k].pSell;
-            slDist   = g_st[k].pSlDist;
-            tpDist   = g_st[k].pTpDist;
-            unit     = g_st[k].pUnit;
-           }
-        }
-      else
-        {
-         ImpulseDesired(k, t, wantBuy, wantSell, slDist, tpDist, unit);
-         step = MathMax(0.25 * g_def[k].entryK * g_V, 2.0 * TickSize());
-        }
+      wantBuy  = g_st[k].pBuy;
+      wantSell = g_st[k].pSell;
+      slDist   = g_st[k].pSlDist;
+      tpDist   = g_st[k].pTpDist;
+      unit     = g_st[k].pUnit;
      }
    int armForOrders = (k >= 0) ? k : 0;
    SyncSide(1, wantBuy, slDist, tpDist, unit, step, armForOrders, t);
@@ -2600,6 +2749,8 @@ void LivePendingSync(const MqlTick &t)
 void StraddleDeleteOrders(const MqlTick &t)
   {
    if(SecondsBetween(t.time, g_stLastDel) < 2)
+      return;
+   if(!g_isTester && !AlgoOn())
       return;
    g_stLastDel = t.time;
    if(g_stBuy != 0 && DeletePending(g_stBuy))
@@ -2626,6 +2777,17 @@ void NewsStraddleTick(const MqlTick &t)
       return;
      }
 
+   // remove orders that were not triggered shortly after the release
+   // (checked before looking at the next event, which may not be in the list yet)
+   if(g_stPlaced && (g_stBuy != 0 || g_stSell != 0) &&
+      (g_stDone || SecondsBetween(t.time, g_stEvent) >= InpStraddleExpireSec))
+     {
+      StraddleDeleteOrders(t);
+      if(g_stBuy == 0 && g_stSell == 0)
+         g_stDone = true;
+      return;
+     }
+
    int ni = NextNewsIndex(t.time, InpStraddleExpireSec);
    if(ni < 0)
       return;
@@ -2638,15 +2800,6 @@ void NewsStraddleTick(const MqlTick &t)
       g_stDone   = false;
      }
    ev = g_stEvent;
-
-   // remove orders that were not triggered shortly after the release
-   if(g_stPlaced && !g_stDone && SecondsBetween(t.time, ev) >= InpStraddleExpireSec)
-     {
-      StraddleDeleteOrders(t);
-      if(g_stBuy == 0 && g_stSell == 0)
-         g_stDone = true;
-      return;
-     }
    if(g_stPlaced || g_stDone)
       return;
    long toEvent = SecondsBetween(ev, t.time);
@@ -2657,7 +2810,8 @@ void NewsStraddleTick(const MqlTick &t)
       g_stDone = true;   // too late for this release
       return;
      }
-   if(!TerminalTradingAllowed() || !(g_isDemo || g_isTester || InpAllowRealAccount) ||
+   if(!TerminalTradingAllowed() || !(g_isDemo || g_isTester || InpAllowRealAccount) || !g_stopOrdersAllowed ||
+      !ReqBudgetOK(t.time) || t.time < g_lossPauseUntil ||
       g_dayLocked || g_ddLocked || g_forceFlat || g_posCount > 0 || g_tradesToday >= InpMaxTradesPerDay)
      {
       g_stDone = true;
@@ -2685,6 +2839,22 @@ void NewsStraddleTick(const MqlTick &t)
    g_stBuy  = PlacePending(1, t.ask + dist, lots, sl, tp, NEWS_ARM);
    g_stSell = PlacePending(-1, t.bid - dist, lots, sl, tp, NEWS_ARM);
    g_stPlaced = true;
+   if((g_stBuy == 0) != (g_stSell == 0))
+     {
+      // only one side was accepted: that is a one-way bet, not a straddle -> remove it
+      PrintFormat("%s: News-Straddle: nur eine Seite angenommen - Order wird geloescht.", EA_NAME);
+      if(g_stBuy != 0 && DeletePending(g_stBuy))
+         g_stBuy = 0;
+      if(g_stSell != 0 && DeletePending(g_stSell))
+         g_stSell = 0;
+      g_stDone = true;
+      return;
+     }
+   if(g_stBuy == 0 && g_stSell == 0)
+     {
+      g_stDone = true;
+      return;
+     }
    PrintFormat("%s: News-Straddle fuer '%s' um %s: Buy-Stop %.2f / Sell-Stop %.2f, %.2f Lot, SL %.2f USD",
                EA_NAME, g_stName, TimeToString(ev, TIME_MINUTES), t.ask + dist, t.bid - dist, lots, sl);
   }
@@ -2714,12 +2884,13 @@ void SelectLiveArm()
 
    // warm-up: no arm is proven yet -> trade the most promising one with the minimum lot,
    // so the account sees activity and the live/shadow execution comparison starts early
+   // arms whose statistics already say "losing" are never used for the warm-up
    bool warm = false;
    if(best < 0 && InpLearningGate && InpWarmupMinLot)
      {
       for(int k = 0; k < NUM_ARMS; k++)
         {
-         if(!ArmEnabled(k) || g_st[k].nTotal < 10 || SessionBlocked(g_def[k].family, g_sess))
+         if(!WarmupCandidate(k) || SessionBlocked(g_def[k].family, g_sess))
             continue;
          double sc = ArmScore(k);
          if(sc > bestScore)
@@ -2728,15 +2899,22 @@ void SelectLiveArm()
             best = k;
            }
         }
+      // hysteresis for the warm-up arm as well
+      if(best >= 0 && g_warmup && g_liveArm >= 0 && best != g_liveArm && WarmupCandidate(g_liveArm) &&
+         !SessionBlocked(g_def[g_liveArm].family, g_sess) && ArmScore(g_liveArm) + 0.03 >= bestScore)
+         best = g_liveArm;
       warm = (best >= 0);
      }
 
    if(best != g_liveArm || warm != g_warmup)
      {
-      if(g_lpBuy != 0 && DeletePending(g_lpBuy))
-         g_lpBuy = 0;
-      if(g_lpSell != 0 && DeletePending(g_lpSell))
-         g_lpSell = 0;
+      if(g_isTester || AlgoOn())
+        {
+         if(g_lpBuy != 0 && DeletePending(g_lpBuy))
+            g_lpBuy = 0;
+         if(g_lpSell != 0 && DeletePending(g_lpSell))
+            g_lpSell = 0;
+        }
       PrintFormat("%s: Live-Strategie: %s -> %s%s", EA_NAME,
                   (g_liveArm >= 0 ? g_def[g_liveArm].name : "keine"),
                   (best >= 0 ? g_def[best].name : "keine (lernt)"),
@@ -2816,7 +2994,7 @@ string ArmStatusText(const int k)
       return("aus");
    if(k == g_liveArm)
       return(g_warmup ? "LIVE (Mindest-Lot)" : "LIVE");
-   if(InpLearningGate && g_st[k].nTotal < InpMinShadowTrades)
+   if(InpLearningGate && (g_st[k].nTotal < InpMinShadowTrades || g_st[k].sW < 0.5 * InpMinShadowTrades))
       return("lernt");
    if(ArmGated(k))
      {
@@ -2878,6 +3056,12 @@ void UpdatePanel(const MqlTick &t)
                sc = clrLime;
               }
 
+   // the background must exist before the labels, otherwise it is drawn on top of them
+   if(ObjectFind(0, PANEL_PREFIX + "BG") < 0)
+     {
+      ObjectsDeleteAll(0, PANEL_PREFIX);
+      PanelBackground(NUM_ARMS + 14);
+     }
    int li = 0;
    PanelLine(li++, EA_NAME + " v" + EA_VERSION + (demo ? "   [DEMO]" : "   [ECHTGELD!]") +
              (g_hedging ? "  Hedging" : "  Netting"), clrWhite);
@@ -3006,7 +3190,9 @@ void OnLiveClosed(const int i, const double net, const double totalCost, const d
       g_liveSumR += r;
       if(net > 0.0)
          g_liveWins++;
-      RecordLiveResult(g_track[i].signal, r);
+      // exits forced by a risk rule measure the rule, not the execution: no live/shadow pair
+      if(!g_track[i].forced)
+         RecordLiveResult(g_track[i].signal, r);
      }
 
    if(net > 0.0)
@@ -3018,9 +3204,12 @@ void OnLiveClosed(const int i, const double net, const double totalCost, const d
         {
          g_lossPauseUntil = TimeCurrent() + InpLossPauseMinutes * 60;
          g_consecLoss = 0;
+         GlobalVariableSet(GV("lpause"), (double)g_lossPauseUntil);
          PrintFormat("%s: %d Verluste in Folge - Pause fuer %d Minuten.", EA_NAME, InpMaxConsecLosses, InpLossPauseMinutes);
         }
      }
+   // the losing streak and the pause survive a restart of the EA
+   GlobalVariableSet(GV("closs"), (double)g_consecLoss);
 
    // measure the real commission of this account
    if(InpCommissionPerLot < 0.0 && vol > 0.0)
@@ -3120,12 +3309,39 @@ int OnInit()
       g_commMeasured = false;
      }
 
+   // an EA whose inputs change stays in memory and keeps its globals: start the selection fresh
+   g_liveArm      = -1;
+   g_warmup       = false;
+   g_statsChanged = true;
+   g_lpBuy = 0;
+   g_lpSell = 0;
+   g_stBuy = 0;
+   g_stSell = 0;
+   g_dayKey = 0;
+
    // equity peak and drawdown lock survive restarts (terminal global variables)
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
    if(InpResetDrawdownLock)
      {
-      GlobalVariableDel(GV("ddlock"));
-      GlobalVariableSet(GV("peak"), eq);
+      // acts once: otherwise every restart (e.g. a terminal reboot) would silently clear a new lock
+      if(!GlobalVariableCheck(GV("ddack")))
+        {
+         GlobalVariableDel(GV("ddlock"));
+         GlobalVariableSet(GV("peak"), eq);
+         GlobalVariableSet(GV("ddack"), 1.0);
+         GlobalVariablesFlush();
+         PrintFormat("%s: Not-Stopp zurueckgesetzt. Bitte die Einstellung wieder auf false stellen.", EA_NAME);
+        }
+     }
+   else
+      if(GlobalVariableCheck(GV("ddack")))
+         GlobalVariableDel(GV("ddack"));
+   g_consecLoss = GlobalVariableCheck(GV("closs")) ? (int)GlobalVariableGet(GV("closs")) : 0;
+   g_lossPauseUntil = GlobalVariableCheck(GV("lpause")) ? (datetime)(long)GlobalVariableGet(GV("lpause")) : 0;
+   if(g_isTester)
+     {
+      g_consecLoss = 0;
+      g_lossPauseUntil = 0;
      }
    g_peak = GlobalVariableCheck(GV("peak")) ? GlobalVariableGet(GV("peak")) : eq;
    if(g_peak <= 0.0)
@@ -3178,10 +3394,59 @@ void OnDeinit(const int reason)
 //+------------------------------------------------------------------+
 void OnTimer()
   {
+   g_mayHaveDropped = true;   // the calendar and file calls below can take a while
    if(!g_isTester && NewsNeeded() && SecondsBetween(TimeTradeServer(), g_newsLastLoad) >= 900)
       LoadNews();
    if(g_dirty && SecondsBetween(TimeCurrent(), g_lastSave) >= 300)
       SaveLearning();
+   // terminal global variables are deleted after 4 weeks without access: touch them daily
+   static datetime s_lastTouch = 0;
+   if(!g_isTester && SecondsBetween(TimeCurrent(), s_lastTouch) >= 86400)
+     {
+      s_lastTouch = TimeCurrent();
+      string keys[] = {"peak", "ddlock", "ddack", "day", "dayEq", "trades", "wtrades", "req", "dlock", "closs", "lpause"};
+      for(int i = 0; i < ArraySize(keys); i++)
+         if(GlobalVariableCheck(GV(keys[i])))
+            GlobalVariableSet(GV(keys[i]), GlobalVariableGet(GV(keys[i])));
+      GlobalVariablesFlush();
+     }
+  }
+
+// removes pending orders of this EA that nothing tracks any more (a failed delete, a restart)
+// and - as a second OCO safety net - every pending order while a position is open
+void SweepOrphans(const MqlTick &t)
+  {
+   if(SecondsBetween(t.time, g_lastSweep) < 10)
+      return;
+   g_lastSweep = t.time;
+   if(!g_isTester && !AlgoOn())
+      return;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0)
+         continue;
+      if(OrderGetString(ORDER_SYMBOL) != _Symbol || OrderGetInteger(ORDER_MAGIC) != InpMagic)
+         continue;
+      ENUM_ORDER_TYPE ty = (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
+      if(ty != ORDER_TYPE_BUY_STOP && ty != ORDER_TYPE_SELL_STOP &&
+         ty != ORDER_TYPE_BUY_LIMIT && ty != ORDER_TYPE_SELL_LIMIT)
+         continue;
+      bool tracked = (tk == g_lpBuy || tk == g_lpSell || tk == g_stBuy || tk == g_stSell);
+      if(tracked && g_posCount == 0)
+         continue;
+      if(DeletePending(tk))
+        {
+         if(tk == g_lpBuy)
+            g_lpBuy = 0;
+         if(tk == g_lpSell)
+            g_lpSell = 0;
+         if(tk == g_stBuy)
+            g_stBuy = 0;
+         if(tk == g_stSell)
+            g_stSell = 0;
+        }
+     }
   }
 
 //+------------------------------------------------------------------+
@@ -3194,6 +3459,32 @@ void OnTick()
       return;
    if(t.bid <= 0.0 || t.ask <= 0.0 || t.ask < t.bid)
       return;
+   // live terminal: ticks that arrive while OnTick/OnTimer is busy (e.g. waiting for the broker)
+   // are never delivered as events; replay them for the shadow engine after such a call
+   static long s_lastMsc = 0;
+   if(!g_isTester && g_mayHaveDropped && s_lastMsc > 0 && t.time_msc > s_lastMsc + 1)
+     {
+      MqlTick mis[];
+      int n = CopyTicksRange(_Symbol, mis, COPY_TICKS_INFO, (ulong)(s_lastMsc + 1), (ulong)(t.time_msc - 1));
+      for(int i = 0; i < n && i < 2000; i++)
+        {
+         if(mis[i].bid <= 0.0 || mis[i].ask <= 0.0 || mis[i].ask < mis[i].bid)
+            continue;
+         PushTick(mis[i]);
+         for(int k = 0; k < NUM_ARMS; k++)
+           {
+            if(!ArmEnabled(k))
+               continue;
+            if(g_st[k].vActive)
+               ShadowManage(k, mis[i]);
+            else
+               if(g_st[k].pActive && g_virtOK)
+                  ShadowPendingCheck(k, mis[i]);   // pending arms only: no live action here
+           }
+        }
+     }
+   g_mayHaveDropped = false;
+   s_lastMsc = t.time_msc;
    PushTick(t);
    double sp = t.ask - t.bid;
    if(g_spreadAvg <= 0.0)
@@ -3210,24 +3501,29 @@ void OnTick()
 
    CheckNewDay(t.time);
 
-   bool newBar = false;
+   // a new bar is "due" until its data could be read (a failed first read does not lose the bar)
+   static bool s_barDue = false;
    datetime bt = iTime(_Symbol, PERIOD_M1, 0);
    if(bt != 0 && bt != g_lastBar)
      {
       g_lastBar = bt;
-      newBar = true;
       g_barCount++;
+      s_barDue = true;
       g_dataOK = UpdateBarData();
       DecayAll(t.time);
      }
    else
       if(!g_dataOK && bt != 0)
          g_dataOK = UpdateBarData();
+   bool newBar = (s_barDue && g_dataOK);
+   if(newBar)
+      s_barDue = false;
 
    UpdateRiskState();
    EvaluateFilters(t, gmt);
 
    LiveManage(t);
+   SweepOrphans(t);
 
    if(newBar || g_statsChanged)
      {
@@ -3281,6 +3577,12 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
          g_track[i].arm = g_lastSentArm;
       g_tradesToday++;
       GlobalVariableSet(GV("trades"), (double)g_tradesToday);
+      int ta = g_track[i].arm;
+      if(g_warmup && ta >= 0 && ta < NUM_ARMS && !ArmLiveOK(ta))
+        {
+         g_warmTradesToday++;
+         GlobalVariableSet(GV("wtrades"), (double)g_warmTradesToday);
+        }
       // OCO: a stop order was filled -> remove every other pending order of this EA at once
       if(CountOurPendings() > 0)
          DeleteAllOurPendings();
@@ -3299,7 +3601,12 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
          i = TrackGet(posId, true);
         }
       if(PositionStillOpen(posId))
+        {
+         // netting account: a reversal keeps the position id but flips the direction
+         if(entry == DEAL_ENTRY_INOUT)
+            g_track[i].adopted = false;
          return;   // partial close - wait for the final deal
+        }
       double net = 0.0, totalCost = 0.0, volIn = 0.0;
       if(!PositionStats(posId, net, totalCost, volIn))
         {
