@@ -2721,10 +2721,11 @@ bool GML_SessionBetween(const datetime from, const datetime to)
 // true if this EA instance did not see the start of the period [ps, now): this symbol already traded
 // in the period before this tick - M1 bars before the current minute, or deals on this symbol before
 // the current tick (the M1 history can still be stale right after a terminal start: newest local bar
-// older than ps). If the session of this symbol opens only in the current minute (first trading
-// minute of the period), only deals before this minute count: a fill on the session-open tick is
-// already in the equity at the first tick, as for a running EA. The first minute of the period never
-// counts as missed. Unknown (no bars yet) counts as missed.
+// older than ps). If this symbol had no tick in [ps, current minute) (CopyTicksRange; the session
+// table decides only if the tick history is not available now), the current minute is its first
+// trading minute of the period and only deals before this minute count: a fill on the session-open
+// tick is already in the equity at the first tick, as for a running EA. The first minute of the
+// period never counts as missed. Unknown (no bars yet) counts as missed.
 // Stale history and no such deal still count as 'not missed', so a loss while the EA was offline
 // that is only floating (position still open), on other symbols, or realized in the opening minute
 // of the session is not added to the reference.
@@ -2733,8 +2734,15 @@ bool GML_PeriodMissed(const datetime ps, const datetime now, const long nowMsc)
    long cur = (long)now - ((long)now % 60);
    if(cur - 1 < (long)ps)
       return false;                 // the current minute is the first minute of the period
+   // whether this symbol already traded in the period before the current minute is decided by its
+   // real ticks, not by the session table (the table can open earlier than the first real tick: 24h
+   // table, holiday or late open); the table only if the tick history is not available now
    long beforeMsc = cur * 1000;
-   if(GML_SessionBetween(ps, (datetime)cur))
+   MqlTick pt[];
+   ResetLastError();
+   int nt = CopyTicksRange(_Symbol, pt, COPY_TICKS_INFO, (ulong)((long)ps * 1000), (ulong)(cur * 1000 - 1));
+   int te = GetLastError();
+   if(nt > 0 || ((nt < 0 || te == GML_ERR_HISTORY_TIMEOUT) && GML_SessionBetween(ps, (datetime)cur)))
       beforeMsc = nowMsc;
    if(GML_DealSince(ps, beforeMsc))
       return true;                  // this symbol traded in the period before this tick

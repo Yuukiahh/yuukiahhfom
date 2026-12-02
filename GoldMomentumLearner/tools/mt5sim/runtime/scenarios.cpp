@@ -1448,7 +1448,12 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
   std::set<ulong> seenOut;
   for (const Deal& d : t.deals) seenOut.insert(d.ticket);
   // C2: as C, but the loss is in the first 30 s of a minute and the EA is back 20 s later, so its first
-  //     tick is in the same minute as the loss (mid-session: the loss still counts with stale history)
+  //     tick is in the same minute as the loss (mid-session: the loss still counts with stale history).
+  //     An attempt counts only if the loss is the only own-symbol trade deal of the day before its minute
+  //     (losing position opened on an earlier day): otherwise an earlier deal marks the day as missed even
+  //     for an EA that ignores the current minute.
+  // B, C and C2 count an attempt only if the realized P/L of the day is a net loss of more than 1.05 and
+  // below the credit: otherwise the estimate is not above the equity and the EA correctly keeps the equity.
   auto lossRestart = [&](const char* tag, bool staleM1, bool sameMin) {
     for (int attempt = 1; attempt <= 60; attempt++) {
       const Deal* lossOut = nullptr;
@@ -1467,13 +1472,32 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
       if (!ok || !lossOut) return false;
       const Deal loss = *lossOut;  // t.deals can grow (and reallocate) after the restart
       const int64_t day = (t.nowMsc / 1000) / 86400;
+      if (sameMin) {
+        const int64_t lossMin = loss.msc / 60000 * 60000;
+        bool earlier = false;
+        for (const Deal& d : t.deals)
+          if (d.symbol == t.cfg.sym.name && (d.type == DEAL_TYPE_BUY || d.type == DEAL_TYPE_SELL) &&
+              d.reason != DEAL_REASON_ROLLOVER && d.reason != DEAL_REASON_VMARGIN && d.reason != DEAL_REASON_SPLIT &&
+              d.msc >= day * 86400 * 1000 && d.msc < lossMin) {
+            earlier = true;
+            break;
+          }
+        if (earlier) {
+          s.info(std::string("case ") + tag + " attempt " + std::to_string(attempt) +
+                 ": own-symbol deal of the day before the minute of the loss at " + fmtTime(loss.msc / 1000) +
+                 " - skipped");
+          continue;
+        }
+      }
       double pl = 0;
       for (const Deal& d : t.deals)
         if ((d.type == DEAL_TYPE_BUY || d.type == DEAL_TYPE_SELL) && d.msc / 1000 / 86400 == day)
           pl += d.profit + d.commission + d.swap + d.fee;
-      if (-pl >= t.credit) {
+      // the EA uses max(equity, equity - floating - P/L): only a net loss of the day of more than 1 (margin
+      // for the 2-decimal NEW_DAY values) puts the estimate above the equity + 1; a loss >= credit is not this case
+      if (!(pl < -1.05) || -pl >= t.credit) {
         s.info(std::string("case ") + tag + " attempt " + std::to_string(attempt) + ": realized P/L of the day " +
-               std::to_string(pl) + " not below the credit - skipped");
+               std::to_string(pl) + " not in (-credit, -1.05) - skipped");
         continue;
       }
       std::string folder = s.folder();
@@ -1569,9 +1593,9 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
     s.info("case E: rollover deals at " + fmtTime(midnight / 1000) + ", first tick " + fmtTime(evTs));
     s.check(eq == ref, "case E: NEW_DAY reference = equity at the first tick (rollover deals in the break do not count)",
             "equity=" + eq + " reference=" + ref);
-    s.check(s.countEvents("LOCK_DAY", r) == 0 || [&] {
+    s.check([&] {
               for (const Ev& e : s.events())
-                if (e.code == "LOCK_DAY" && e.ts >= r && e.ts <= evTs) return false;
+                if (e.code == "LOCK_DAY" && e.ts >= evTs - evTs % 86400 && e.ts <= evTs) return false;
               return true;
             }(),
             "case E: no day lock on the first tick");

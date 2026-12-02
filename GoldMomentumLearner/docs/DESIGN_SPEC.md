@@ -402,8 +402,10 @@ closed, else write the row when it closes — keep a pending link) and the devia
   realized trading P/L of all buy/sell deals since the period start), i.e. losses while offline still
   count. The start counts as missed if this symbol traded in the period before this tick: M1 bars
   before the current minute, or buy/sell deals on this symbol (not `DEAL_REASON_ROLLOVER/VMARGIN/SPLIT`)
-  before the current tick, or before the current minute if the symbol's trade session opens in the
-  current minute (a fill on the session-open tick is already in the equity at the first tick). The
+  before the current tick, or before the current minute if this symbol has no tick in [period start,
+  current minute) (`CopyTicksRange` `COPY_TICKS_INFO`; only if that call fails or times out without
+  ticks: if the symbol's trade session opens in the current minute) - a fill on the session-open tick
+  is already in the equity at the first tick. The
   first minute of the period never counts as missed; otherwise the spec value above (equity now).
 * `tradesToday` starts a new day at the own entries already in the broker history since the day
   start and never falls below them (restart-safe even if the state file is lost).

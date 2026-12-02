@@ -92,6 +92,13 @@ if [[ $scenarios -eq 1 ]]; then
       ASAN_OPTIONS=handle_sigfpe=0:allow_user_segv_handler=1:detect_leaks=0 \
       "$ebin" scenario all --out "$work/scenarios" --quiet | grep -E "^(FAIL|SCENARIO|INFO .*wall)|scenario summary|scenarios failed"
     result "${PIPESTATUS[0]}" scenarios
+    step "period reference with session tables that open before the first real tick"
+    for st in 00:00-23:55 00:59-23:55; do
+      ASAN_OPTIONS=handle_sigfpe=0:allow_user_segv_handler=1:detect_leaks=0 \
+        "$ebin" scenario period_reference_restart --sessions "$st" --out "$work/scenarios_table_${st//:/}" --quiet |
+        grep -E "^(FAIL|SCENARIO)"
+      result "${PIPESTATUS[0]}" "period_reference_table_$st"
+    done
     step "restart equivalence with the real EA (stale quote at OnInit, killed restarts, bootstrap)"
     python3 "$here/restart_equivalence.py" "$ebin" "$work/restart_eq" | grep -E "^(FAIL|ALL)|failed"
     result "${PIPESTATUS[0]}" restart_equivalence
