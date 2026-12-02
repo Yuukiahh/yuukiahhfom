@@ -2634,6 +2634,35 @@ void GML_SyncTradesToday()
      }
   }
 
+// floating P/L of all positions of the account (equity = balance + credit + floating)
+double GML_FloatingPl()
+  {
+   double f = 0.0;
+   int total = PositionsTotal();
+   for(int k = 0; k < total; k++)
+     {
+      ulong tk = PositionGetTicket(k);
+      if(tk == 0)
+         continue;
+      f += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+     }
+   return f;
+  }
+
+// true if the period [ps, now) already had M1 bars before the current minute, i.e. this EA instance
+// did not see the period start. Unknown (no bars yet) counts as missed: conservative estimate.
+bool GML_PeriodMissed(const datetime ps, const datetime now)
+  {
+   long cur = (long)now - ((long)now % 60);
+   if(cur - 1 < (long)ps)
+      return false;                 // the current minute is the first minute of the period
+   MqlRates pr[];
+   int got = CopyRates(_Symbol, PERIOD_M1, (datetime)(cur - 1), 1, pr);
+   if(got != 1)
+      return true;
+   return ((long)pr[0].time >= (long)ps);
+  }
+
 void GML_UpdatePeriods(const datetime now)
   {
    if((long)now <= 0)
@@ -2642,9 +2671,12 @@ void GML_UpdatePeriods(const datetime now)
    bool changed = false;
    datetime ds = GML_DayStart(now);
    datetime ws = GML_WeekStart(now);
-   // first tick of this EA instance: a period may have started while the EA was not running -
-   // its start equity is estimated from the balance minus the realized trading P/L since then
-   // (the higher of estimate and current equity: losses while offline still count)
+   // First tick of this EA instance and the period started before it (EA not running, state
+   // lost): the start equity is estimated as current equity minus floating P/L minus the realized
+   // trading P/L since the period start (= balance + credit at the start; the floating P/L at the
+   // period start is unknown and left out). The higher of estimate and current equity is used, so
+   // losses while offline still count. A restart while the market is closed (weekend, daily break)
+   // sees the first tick of the period and keeps the spec value: the equity at that tick.
    bool firstTick = (g_lastLiveMsc <= 0);
    if((long)ds != (long)g_state.dayStart)
      {
@@ -2652,9 +2684,9 @@ void GML_UpdatePeriods(const datetime now)
       double pl = 0.0;
       int own = 0;
       bool hist = GML_HistorySince(ds, pl, own);
-      if(hist && firstTick)
+      if(hist && firstTick && GML_PeriodMissed(ds, now))
         {
-         double est = AccountInfoDouble(ACCOUNT_BALANCE) - pl;
+         double est = eq - GML_FloatingPl() - pl;
          if(est > ref)
             ref = est;
         }
@@ -2672,9 +2704,9 @@ void GML_UpdatePeriods(const datetime now)
       double refW = eq;
       double plW = 0.0;
       int ownW = 0;
-      if(firstTick && GML_HistorySince(ws, plW, ownW))
+      if(firstTick && GML_PeriodMissed(ws, now) && GML_HistorySince(ws, plW, ownW))
         {
-         double estW = AccountInfoDouble(ACCOUNT_BALANCE) - plW;
+         double estW = eq - GML_FloatingPl() - plW;
          if(estW > refW)
             refW = estW;
         }
@@ -5428,8 +5460,7 @@ void GML_LiveSignalStep(const MqlTick &t)
       if((long)B > (long)g_state.lastSignalBarEvaluated && !replayOwns && !g_rpSetupPending)
         {
          g_state.lastSignalBarEvaluated = B;
-         if(!g_rpActive)
-            g_state.lastBarSeen = B;
+         g_state.lastBarSeen = B;     // finding BND-2: also during a catch-up-only replay
          GMLCand c;
          ZeroMemory(c);
          string why = "";

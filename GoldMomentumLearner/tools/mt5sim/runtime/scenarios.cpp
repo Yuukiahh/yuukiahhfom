@@ -1281,6 +1281,112 @@ int scnTradesCapStateLost(const RunOptions& base, const std::string& outDir) {
   return s.finish();
 }
 
+// ====================================================================================
+// period_reference_restart (review findings PERS-4a / PERS-4b, spec 6.2)
+// A: restart during the daily break while an EA position has a floating loss: the EA sees the first
+//    tick of the new day, so the day reference must be the equity at that tick (not the balance).
+// B: account with credit 500, an EA trade closed with a loss today, state.bin + state.mir lost:
+//    the EA did not see the day start, the reference is estimated as equity - floating - realized
+//    P/L of the day (credit included) - the loss must count although credit > loss.
+int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir) {
+  Scenario s("period_reference_restart", base, outDir, true, "edge", 7, "2021.01.04", 300);
+  if (!s.start()) return s.finish();
+  Terminal& t = s.T();
+  auto tod = [&](int64_t msc) { return (int)((msc / 1000) % 86400); };
+  auto newDayAfter = [&](int64_t r, std::string& eq, std::string& ref) {
+    for (const Ev& e : s.events())
+      if (e.code == "NEW_DAY" && e.ts >= r) {
+        eq = detailValue(e.detail, "equity");
+        ref = detailValue(e.detail, "reference");
+        return true;
+      }
+    return false;
+  };
+  // ---- A
+  bool caseA = false;
+  const int64_t limitA = s.S.endMsc() - 120 * DAY;  // leave time for case B
+  for (int attempt = 1; attempt <= 60 && !caseA && t.nowMsc < limitA; attempt++) {
+    // last ticks before the session end 23:55 (no ticks in the break: the condition is checked on ticks)
+    bool ok = s.runUntil(limitA, [&](Terminal& tt) {
+      int x = tod(tt.nowMsc);
+      if (x < 23 * 3600 + 50 * 60 || x >= 23 * 3600 + 55 * 60) return false;
+      return s.eaPosition() != nullptr && tt.equity < tt.balance - 1.0;
+    }, MIN);
+    if (!ok || !s.eaPosition() || t.nowMsc >= limitA) break;
+    const int64_t brk = (t.nowMsc / 1000 / 86400) * 86400 * 1000 + (23 * 3600 + 57 * 60) * 1000LL;
+    s.runUntil(brk, [&](Terminal&) { return false; });
+    if (!s.eaPosition() || !(t.equity < t.balance - 1.0)) continue;
+    int64_t r = s.eaNow();
+    s.info("case A attempt " + std::to_string(attempt) + ": " + fmtTime(t.nowMsc / 1000) + " balance " +
+           std::to_string(t.balance) + " equity " + std::to_string(t.equity) + " (EA position open, market closed)");
+    if (!s.S.restart(20 * MIN, false)) break;
+    s.runUntil(s.S.endMsc(), [&](Terminal&) { return s.countEvents("NEW_DAY", r) > 0; }, MIN);
+    std::string eq, ref;
+    if (!newDayAfter(r, eq, ref)) continue;
+    caseA = true;
+    s.check(!eq.empty() && eq == ref, "case A: NEW_DAY reference = equity at the first tick of the day (no balance estimate)",
+            "equity=" + eq + " reference=" + ref);
+  }
+  s.check(caseA, "case A observed (restart in the daily break with an EA position in floating loss)");
+  // ---- B
+  t.credit = 500.0;
+  s.info("credit set to 500");
+  bool caseB = false;
+  std::set<ulong> seenOut;
+  for (const Deal& d : t.deals) seenOut.insert(d.ticket);
+  for (int attempt = 1; attempt <= 40 && !caseB; attempt++) {
+    const Deal* lossOut = nullptr;
+    bool ok = s.runUntil(s.S.endMsc(), [&](Terminal& tt) {
+      for (const Deal& d : tt.deals)
+        if (d.magic == s.magic && d.entry == DEAL_ENTRY_OUT && !seenOut.count(d.ticket)) {
+          seenOut.insert(d.ticket);
+          if (d.profit + d.commission < -1.0 && tod(d.msc) >= 2 * 3600 && tod(d.msc) < 20 * 3600 &&
+              s.eaPosition() == nullptr) {
+            lossOut = &d;
+            return true;
+          }
+        }
+      return false;
+    });
+    if (!ok || !lossOut) break;
+    const int64_t day = (t.nowMsc / 1000) / 86400;
+    double pl = 0;
+    for (const Deal& d : t.deals)
+      if ((d.type == DEAL_TYPE_BUY || d.type == DEAL_TYPE_SELL) && d.msc / 1000 / 86400 == day)
+        pl += d.profit + d.commission + d.swap + d.fee;
+    if (-pl >= t.credit) {
+      s.info("case B attempt " + std::to_string(attempt) + ": realized P/L of the day " + std::to_string(pl) +
+             " not below the credit - skipped");
+      continue;
+    }
+    std::string folder = s.folder();
+    int64_t r = s.eaNow();
+    s.info("case B attempt " + std::to_string(attempt) + ": " + fmtTime(t.nowMsc / 1000) + " loss " +
+           std::to_string(lossOut->profit + lossOut->commission) + ", realized P/L today " + std::to_string(pl) +
+           ", balance " + std::to_string(t.balance) + " credit " + std::to_string(t.credit) + " equity " +
+           std::to_string(t.equity) + "; state deleted, restart in 2 min");
+    bool removed = false;
+    if (!s.S.restart(2 * MIN, false, [&] {
+          removed = unlink((folder + "/state.bin").c_str()) == 0;
+          removed = (unlink((folder + "/state.mir").c_str()) == 0) && removed;
+        }))
+      break;
+    s.runUntil(s.S.endMsc(), [&](Terminal&) { return s.countEvents("NEW_DAY", r) > 0; }, MIN);
+    std::string eq, ref;
+    if (!removed || !newDayAfter(r, eq, ref)) continue;
+    caseB = true;
+    const double expect = atof(eq.c_str()) - pl;  // no EA position open: floating 0
+    s.check(std::fabs(atof(ref.c_str()) - expect) < 0.02,
+            "case B: reference = equity - realized P/L of the day (credit counted, offline loss counted)",
+            "equity=" + eq + " reference=" + ref + " expected=" + std::to_string(expect));
+    s.check(atof(ref.c_str()) > atof(eq.c_str()) + 1.0, "case B: reference above the equity although credit > loss",
+            "equity=" + eq + " reference=" + ref);
+  }
+  s.check(caseB, "case B observed (losing EA trade, state lost the same day, credit account)");
+  s.commonChecks();
+  return s.finish();
+}
+
 struct Entry {
   const char* name;
   int (*fn)(const RunOptions&, const std::string&);
@@ -1297,6 +1403,7 @@ const Entry kScenarios[] = {
     {"tester_isolation", scnTesterIsolation},
     {"fixed_target_tp_repair", scnFixedTargetTpRepair},
     {"trades_cap_state_lost", scnTradesCapStateLost},
+    {"period_reference_restart", scnPeriodReferenceRestart},
 };
 
 }  // namespace
