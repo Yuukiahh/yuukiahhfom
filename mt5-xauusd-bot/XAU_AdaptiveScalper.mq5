@@ -332,6 +332,7 @@ datetime   g_stEvent  = 0;
 string     g_stName   = "";
 bool       g_stPlaced = false;
 bool       g_stDone   = false;
+bool       g_stRetry  = false;   // one leg was only throttled: place both again once the lone leg is gone
 ulong      g_stBuy    = 0;
 ulong      g_stSell   = 0;
 datetime   g_stLastDel = 0;
@@ -832,12 +833,15 @@ double ArmScore(const int k)
   }
 
 // minimum time-weighted (recent) trade count for a release: half the minimum trade count,
-// but at most 80 % of what 2 trades per weekday keep up (the decay also runs over weekends).
+// at most 80 % of the weekly average that 2 trades per weekday keep up, and never more than
+// the low point that average reaches after a weekend of decay (the decay runs over weekends).
 // A whole number, so the gate, the arm rows, the status line and the footer agree.
 double RecentNeeded()
   {
-   return(MathCeil(MathMin(0.5 * InpMinShadowTrades,
-                           0.8 * 2.0 * (5.0 / 7.0) * MathMax(0.5, InpHalfLifeDays) / MathLog(2.0))));
+   double hl  = MathMax(0.5, InpHalfLifeDays);
+   double avg = 2.0 * (5.0 / 7.0) * hl / MathLog(2.0);
+   return(MathMin(MathCeil(MathMin(0.5 * InpMinShadowTrades, 0.8 * avg)),
+                  MathFloor(MathPow(0.5, 2.0 / hl) * avg)));
   }
 
 bool ArmGated(const int k)
@@ -2847,7 +2851,10 @@ void NewsStraddleTick(const MqlTick &t)
      {
       StraddleDeleteOrders(t);
       if(g_stBuy == 0 && g_stSell == 0)
-         g_stDone = true;
+        {
+         g_stDone  = true;
+         g_stRetry = false;
+        }
       return;
      }
 
@@ -2858,7 +2865,15 @@ void NewsStraddleTick(const MqlTick &t)
      {
       StraddleDeleteOrders(t);
       if(g_stBuy == 0 && g_stSell == 0)
+        {
          g_stDone = true;
+         if(g_stRetry && SecondsBetween(t.time, g_stEvent) < InpStraddleExpireSec)
+           {
+            g_stPlaced = false;   // lone leg gone: both sides again after the backoff
+            g_stDone   = false;   // (the backoff check waits; toEvent < 5 still ends it)
+           }
+         g_stRetry = false;
+        }
       return;
      }
 
@@ -2872,6 +2887,7 @@ void NewsStraddleTick(const MqlTick &t)
       g_stName   = g_newsName[ni];
       g_stPlaced = false;
       g_stDone   = false;
+      g_stRetry  = false;
      }
    ev = g_stEvent;
    if(g_stPlaced || g_stDone)
@@ -2921,18 +2937,22 @@ void NewsStraddleTick(const MqlTick &t)
    g_stPlaced = true;
    if((g_stBuy == 0) != (g_stSell == 0))
      {
-      // only one side was accepted: that is a one-way bet, not a straddle -> remove it
+      // only one side was accepted: that is a one-way bet, not a straddle -> remove it.
+      // Throttled or not is read BEFORE the delete (a throttled delete also moves the backoff);
+      // the clearing and the Buy-Stop were checked above, so a backoff here comes from the missing leg
+      bool thr = (TimeCurrent() < g_backoffUntil);
       PrintFormat("%s: News-Straddle: nur eine Seite angenommen - Order wird geloescht.", EA_NAME);
       if(g_stBuy != 0 && DeletePending(g_stBuy))
          g_stBuy = 0;
       if(g_stSell != 0 && DeletePending(g_stSell))
          g_stSell = 0;
-      if(g_stBuy == 0 && g_stSell == 0 && TimeCurrent() < g_backoffUntil)
+      if(g_stBuy == 0 && g_stSell == 0 && thr)
         {
          g_stPlaced = false;   // removed, only throttled: try both again (toEvent < 5 still ends it)
          return;
         }
-      g_stDone = true;         // a leg still at the broker is removed by the expiry/done path above
+      g_stRetry = thr;         // lone leg still at the broker: the done path removes it, then retry
+      g_stDone  = true;
       return;
      }
    if(g_stBuy == 0 && g_stSell == 0)
@@ -3124,32 +3144,46 @@ void UpdatePanel(const MqlTick &t)
       else
          if(g_liveArm < 0)
            {
-            // decided per arm: both counts must come from the same arm
+            // decided per arm; the counts shown come from the one arm closest to release
             int most = 0;
-            double mostW = 0.0;
-            bool enough = false, ready = false;
+            double mostW = 0.0, bestProg = -1.0;
+            bool enough = false, blocked = false, choosing = false;
             double need = RecentNeeded();
             for(int k = 0; k < NUM_ARMS; k++)
               {
                if(!ArmEnabled(k))
                   continue;
-               if(g_st[k].nTotal > most)
-                  most = g_st[k].nTotal;
-               mostW = MathMax(mostW, g_st[k].sW);
+               double fn = MathMin(1.0, g_st[k].nTotal / MathMax(1.0, (double)InpMinShadowTrades));
+               double fw = MathMin(1.0, g_st[k].sW / MathMax(1.0, need));
+               double prog = MathMin(fn, fw) + 0.001 * (fn + fw);   // weakest condition first
+               if(prog > bestProg)
+                 {
+                  bestProg = prog;
+                  most     = g_st[k].nTotal;
+                  mostW    = g_st[k].sW;
+                 }
                if(g_st[k].nTotal >= InpMinShadowTrades && g_st[k].sW >= need)
                   enough = true;
                if(ArmGated(k))
-                  ready = true;
+                 {
+                  if(SessionBlocked(g_def[k].family, g_sess))
+                     blocked = true;
+                  else
+                     choosing = true;   // statistics changed after this tick's arm selection
+                 }
               }
-            if(ready)
-               status = "BEREIT - aber Sitzung gesperrt, kein Live-Handel";
+            if(choosing)
+               status = "BEREIT - Strategie wird gewaehlt";
             else
-               if(InpLearningGate && enough)
-                  status = "KEIN VORTEIL nach Kosten - beobachtet nur";
+               if(blocked)
+                  status = "BEREIT - aber Sitzung gesperrt, kein Live-Handel";
                else
-                  status = StringFormat("LERNT (%d/%d, aktuell %.0f/%.0f) - kein Live-Handel",
-                                        (most < InpMinShadowTrades ? most : InpMinShadowTrades), InpMinShadowTrades,
-                                        MathMin(MathFloor(mostW), need), need);
+                  if(InpLearningGate && enough)
+                     status = "KEIN VORTEIL nach Kosten - beobachtet nur";
+                  else
+                     status = StringFormat("LERNT (%d/%d, aktuell %.0f/%.0f) - kein Live-Handel",
+                                           (most < InpMinShadowTrades ? most : InpMinShadowTrades), InpMinShadowTrades,
+                                           MathMin(MathFloor(mostW), need), need);
             sc = clrDeepSkyBlue;
            }
          else
@@ -3432,6 +3466,7 @@ int OnInit()
    g_stSell = 0;
    g_stPlaced = false;
    g_stDone = false;
+   g_stRetry = false;
    g_stEvent = 0;
    g_dayKey = 0;
 
@@ -3708,7 +3743,10 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
       if(CountOurPendings() > 0)
          DeleteAllOurPendings();
       if(g_stPlaced)
-         g_stDone = true;
+        {
+         g_stDone  = true;
+         g_stRetry = false;
+        }
       return;
      }
 
