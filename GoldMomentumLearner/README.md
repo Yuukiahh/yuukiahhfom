@@ -9,7 +9,7 @@
 > * **In dieser Umgebung gibt es weder MetaTrader 5 noch MetaEditor noch echte Gold-Ticks.** Der EA
 >   wurde daher **nicht** mit MetaEditor kompiliert und **nicht** auf echten Kursen getestet. Er wurde
 >   unverändert über eine eigens gebaute MT5-Emulation (`tools/mt5sim`) übersetzt, kompiliert und
->   ausgeführt: Backtests, Live-Betrieb mit Abstürzen/Neustarts, neun Fehlerfall-Szenarien,
+>   ausgeführt: Backtests, Live-Betrieb mit Abstürzen/Neustarts, zwölf Fehlerfall-Szenarien,
 >   Sanitizer-Läufe. Details und Grenzen: Abschnitte 9–12.
 > * Die synthetischen Ergebnisse prüfen die **Mechanik** (Lernen, Gate, Persistenz, Auswertung),
 >   **nicht** ob die Strategie auf echtem Gold eine Kante hat. Das lässt sich nur mit echten Ticks
@@ -95,8 +95,9 @@ Alles auf geschlossenen Kerzen, ohne Blick in die Zukunft (Spezifikation §2):
 * **1R** = Abstand vom **tatsächlichen** Fill zum Anfangs-Stop; wird je Position persistent gespeichert.
 * Stufen (beide Modi): ab +1R → Stop auf kostendeckenden Break-even (Einstieg ± Kommission +
   Slippage), ab +2R → +1R, ab +3R → +2R. Im **Trend-Runner** folgt danach ein Trailing im Abstand
-  1.5 ATR vom besten Kurs; im **Festen Ziel** liegt ein Broker-TP bei +3R (nach dem Fill einmalig auf
-  den echten Einstieg korrigiert).
+  1.5 ATR vom besten Kurs; im **Festen Ziel** liegt ein Broker-TP bei +3R, gemessen ab dem **echten** Fill
+  (weicht der Fill vom angefragten Preis ab, wird der TP korrigiert; lehnt der Broker das ab, wird
+  es wiederholt, bis er bestätigt – ist das Ziel inzwischen erreicht, schließt der EA am Markt).
 * Prüfung auf **jedem Tick** mit Bid (Long) bzw. Ask (Short). Der Stop bewegt sich nur in
   Gewinnrichtung. Eine Stufe gilt **erst nach erfolgreicher Broker-Antwort** als bestätigt (SL wird
   danach vom Broker zurückgelesen). Stops-Level und Freeze-Level werden eingehalten (bei Bedarf wird
@@ -110,10 +111,14 @@ Alles auf geschlossenen Kerzen, ohne Blick in die Zukunft (Spezifikation §2):
   jeder Kontowährung), plus Kommission und Slippage; auf den Volumenschritt **abgerundet**. Ist schon
   die Mindestlotgröße zu riskant, wird **nicht** gehandelt (`LOT_TOO_SMALL`). Margin wird geprüft.
 * Höchstens **eine eigene Position**, höchstens **3 neue Trades je Tag**. Kein Martingale, kein
-  Grid, kein Nachkaufen.
+  Grid, kein Nachkaufen. Der Tageszähler wird mit der Broker-Historie abgeglichen (eigene Einstiege
+  des Tages), stimmt also auch nach Neustart oder Verlust der Zustandsdateien.
 * Tages-/Wochensperre bei 1 % / 2.5 % Verlust gegen die Equity zum Tages-/Wochenbeginn
   (Servertag, Woche ab Montag), **inklusive offener Verluste**; die Sperre und die Referenzwerte
-  überstehen Neustarts. Offene Positionen werden weiter verwaltet.
+  überstehen Neustarts. Hat der EA den Beginn der Periode verpasst (lief nicht oder Zustand
+  verloren), schätzt er die Start-Equity aus aktueller Equity minus schwebendem und seit
+  Periodenbeginn realisiertem Ergebnis – Verluste während der Auszeit zählen also mit. Offene
+  Positionen werden weiter verwaltet.
 * Eigene Positionen = Magic **und** Symbol. Fremde Positionen werden nie verändert; auf
   **Netting-Konten** eröffnet der EA nichts, solange auf dem Symbol eine fremde Position besteht.
 * Symbol-Suffixe, Tick-Größen, Volumenschritte und Füllarten werden aus den Symboleigenschaften
@@ -157,7 +162,11 @@ Alles auf geschlossenen Kerzen, ohne Blick in die Zukunft (Spezifikation §2):
   beschädigtes Ende wird abgeschnitten, doppelte IDs verworfen (deterministische IDs).
 * Nach einem Neustart: offene Position mit 1R, Stufe und bestem Kurs wird wiederhergestellt (geht
   der Zustand verloren, wird sie aus der Historie rekonstruiert); verpasste Ticks/Kerzen werden mit
-  `CopyTicksRange` nachgeholt, ohne doppelte Beobachtungen oder Trades.
+  `CopyTicksRange` nachgeholt, ohne doppelte Beobachtungen oder Trades. Das Nachholen beginnt mit dem
+  ersten **frischen** Tick (beim Terminalstart zeigt MT5 oft noch den alten Kurs) und wertet die
+  Kerzen in zeitlicher Reihenfolge bis zur aktuellen aus; Signale, die in diese Nachholphase fallen,
+  werden nur virtuell erfasst (keine Order). Unvollständige Tick-Historie (`ERR_HISTORY_TIMEOUT`)
+  wird erneut angefordert statt übersprungen.
 * Strategietester: eigener Ordner je Lauf (`GMLT\<RunTag>_<Nonce>\` in der Agent-Sandbox), nie
   Live-Daten; am Ende werden Bericht und Journale nach `Common\Files\GML_Reports\` kopiert.
 
@@ -171,7 +180,41 @@ ausstehende) Stufe. Journale (CSV) im Datenordner: `signals`, `observations`, `e
 
 ## 9. Was hier getestet wurde
 
-<!-- RESULTS:TESTS -->
+In dieser Umgebung gibt es kein MetaTrader 5. Deshalb wurde eine eigene Emulation gebaut
+(`tools/mt5sim`, Details in `tools/mt5sim/README.md`). Sie übersetzt den **unveränderten** EA nach
+C++ und lässt ihn gegen einen simulierten Broker laufen: Ticks und Kerzen, Orders, Deals und
+Positionen, Stops- und Freeze-Level, Kommission und Slippage, Netting- und Hedging-Konto,
+Kontowährung, Timer, Neustarts mit Ausfallzeit und gezielte Fehlerinjektion.
+
+| Prüfung | Ergebnis |
+|---|---|
+| Übersetzung mit Vertragsprüfung: nur ASCII, keine Klassen, Zeiger, Includes oder Templates, nur die API aus Spezifikation §14 | bestanden |
+| `tools/mt5sim/tests/run_tests.sh --scenarios`: Übersetzertests, C++-Einheitentests des Brokers, Beispiel-EA (Backtest, live mit Neustart, EUR + Netting), Durchsatz | alles bestanden |
+| 12 Fehlerfall-Szenarien mit dem echten EA (Tabelle unten) | 12 von 12 bestanden |
+| Neustart-Äquivalenz: live ohne Neustart gegen live mit abgewürgten Neustarts alle 5 Tage, 3 h Ausfall und veraltetem Kurs bei `OnInit`; dazu Erstinstallation mit 150 Tagen Nachholen | gleiche Beobachtungen, gleiche gültige Signale, „ein Einstieg je Ausbruch“ hält, keine Doppelzeilen |
+| alle Tests oben zusätzlich mit AddressSanitizer und UndefinedBehaviorSanitizer | bestanden |
+| Auswertungswerkzeug `tools/report/gml_report.py`: 74 Einheitentests | bestanden |
+
+| Szenario | Was passiert | Geprüft |
+|---|---|---|
+| Neustart mit offenem Trade | normaler Neustart, dann Absturz mit 15 min Ausfall | Position mit 1R, Stufe und bestem Kurs wiederhergestellt bzw. als offline geschlossen erkannt; SL unverändert; genau eine Zeile in `executions.csv` |
+| Zustandsdateien verloren | `state.bin` und Spiegel gelöscht | Position aus der Historie rekonstruiert, Anfangs-Stop aus der Eröffnungsorder (nicht der nachgezogene SL) |
+| Beschädigte Modelldatei | aktives Modell, dann auch Spiegel, dann alles beschädigt | Wiederherstellung aus Spiegel → Vorversion → Basisstrategie; der EA läuft weiter |
+| Abgelehnte Stop-Änderung bei schneller Bewegung | Broker lehnt 120 s alle SL-Änderungen ab, Kurs läuft auf +2.5R und zurück | SL bleibt beim Anfangs-Stop, Stufe gilt nicht als bestätigt, Notschließung am Markt über dem Anfangs-Stop; im zweiten Fall Nachzug nach Ende der Ablehnung |
+| Netting mit fremder Position | manuelle Position auf demselben Symbol | keine Order des EA, fremde Position nie angefasst |
+| Mindestlot zu riskant | Konto mit 100 USD | kein Trade, nie aufgerundet |
+| EUR-Konto | Kontowährung EUR | realisierter Verlust am Anfangs-Stop ≈ 0.25 % der Equity |
+| Tagessperre über Neustart | Kurslücke von 6R gegen die Position, dann Neustart | Sperre bleibt bis Tagesende, alle Signale abgelehnt, Panel zeigt sie |
+| Tester-Isolation | zwei Backtests in derselben Installation | eigener Ordner je Lauf, keine Live-Daten berührt, identische Ergebnisse |
+| Festes Ziel: TP-Korrektur abgelehnt | Fill mit Slippage, Broker lehnt die Korrektur ab | TP wird nachgeholt auf Fill + 3R |
+| Tageslimit nach Zustandsverlust | 1 Trade/Tag erlaubt, Zustand nach dem ersten Trade gelöscht | Zähler kommt aus der Broker-Historie, kein zweiter Trade |
+| Perioden-Referenz nach Neustart | Neustart in der Tagespause mit offener Verlustposition; Bonus-Konto mit Zustandsverlust | Referenz = Equity beim ersten Tick; Verlust während der Auszeit zählt trotz Bonus |
+
+**Unabhängige Prüfungen.** Der EA wurde in mehreren Runden adversariell geprüft: mehrere Prüfer mit
+getrennten Schwerpunkten (Strategie, Ausstieg, Persistenz, Neustart, Numerik, MQL5-Vertrag); jeder
+Befund wurde von einem zweiten Prüfer zu widerlegen versucht. Bestätigte Fehler wurden behoben und,
+wo es ging, mit einem Szenario abgesichert, das mit der fehlerhaften Version **fehlschlägt** und mit
+der korrigierten besteht (die letzten drei Szenarien und der Neustart-Vergleich sind so entstanden).
 
 ## 10. Synthetische Auswertung
 
@@ -199,7 +242,30 @@ bleibt die Basisstrategie Standard. Zusätzlich sagt der Bericht, ob die empfohl
 
 ## 12. Grenzen und offene Punkte
 
-<!-- RESULTS:LIMITS -->
+* **Nicht mit MetaEditor kompiliert.** Der Übersetzer erzwingt eine strenge MQL5-Untermenge und
+  nur dokumentierte Funktionen; trotzdem können MetaEditor-Fehler oder -Warnungen auftreten. Bitte
+  die Kompilierausgabe prüfen.
+* **Keine echten Kursdaten.** Alle Zahlen in Abschnitt 10 stammen aus künstlichen Kursreihen. Sie
+  zeigen, dass Lernen, Prüfung und Auswertung richtig arbeiten, aber **nichts** darüber, ob die
+  Strategie auf echtem Gold Geld verdient.
+* **Emulation ≠ MetaTrader.** Annahmen der Emulation (Ausführung zum Tickpreis, Kommissionsmodell,
+  Margin-Formel, verlorene `OnTick`-Aufrufe während langer Handler, kein Nachbilden von
+  `ERR_HISTORY_TIMEOUT`) stehen in `tools/mt5sim/README.md`. Die Binärdateien (Zustand, Modelle,
+  Datensatz) aus der Emulation sind nicht mit MT5 austauschbar (anderes Speicherlayout der Strukturen);
+  der EA liest immer nur seine eigenen Dateien.
+* **Lineares Modell.** Die Ridge-Regression kann Wechselwirkungen („nur wenn eng **und** in der
+  liquiden Zeit“) nicht abbilden. In der künstlichen Welt mit genau so einer Regel wurde nie ein
+  Modell angenommen – das Gate hat richtig abgelehnt, ein Vorteil war aber auch nicht zu holen.
+* **Begrenzte Aussagekraft.** Ein Jahr Abschlusstest liefert hier etwa 360 Basissignale; Vorteile
+  unter rund 0.1 R je Signal sind damit kaum sicher nachzuweisen.
+* **Nachholphase.** Signale, die in die Nachholphase nach einem Neustart oder in das erste
+  Nachholen nach der Installation fallen, werden nur virtuell erfasst (keine Order).
+* **Netting.** Bucht eine fremde Order nachträglich in die eigene Position, gilt der gemeinsame SL
+  für das ganze Volumen; eine Notschließung schließt die Position ganz (Ereignis `FOREIGN_MERGE`).
+* **Start-Equity nach verpasstem Periodenbeginn** ist geschätzt: schwebende Gewinne/Verluste zum
+  Periodenbeginn sind unbekannt und fehlen in der Schätzung.
+* **Tag und Woche** richten sich nach der Serverzeit des Brokers.
+* `tester/run_all_tests.ps1` konnte hier nicht ausgeführt werden (kein Windows, kein Terminal).
 
 ---
 Kein Anlagerat. Automatischer Handel kann zu Verlusten führen; erst auf Demo und mit eigener
