@@ -209,7 +209,7 @@ Kontowährung, Timer, Neustarts mit Ausfallzeit und gezielte Fehlerinjektion.
 | Tester-Isolation | zwei Backtests in derselben Installation | eigener Ordner je Lauf, keine Live-Daten berührt, identische Ergebnisse |
 | Festes Ziel: TP-Korrektur abgelehnt | Fill mit Slippage, Broker lehnt die Korrektur ab | TP wird nachgeholt auf Fill + 3R |
 | Tageslimit nach Zustandsverlust | 1 Trade/Tag erlaubt, Zustand nach dem ersten Trade gelöscht | Zähler kommt aus der Broker-Historie, kein zweiter Trade |
-| Perioden-Referenz nach Neustart | Neustart in der Tagespause mit offener Verlustposition; Bonus-Konto mit Zustandsverlust; dasselbe mit noch veralteter M1-Historie beim Start | Referenz = Equity beim ersten Tick; Verlust während der Auszeit zählt trotz Bonus und auch bei veralteter Historie |
+| Perioden-Referenz nach Neustart | Neustart in der Tagespause mit offener Verlustposition und einem fremden EURUSD-Deal in der Pause; Bonus-Konto mit Zustandsverlust; dasselbe mit noch veralteter M1-Historie beim Start | Referenz = Equity beim ersten Tick (der fremde Deal ändert nichts); Verlust während der Auszeit zählt trotz Bonus und auch bei veralteter Historie |
 
 **Unabhängige Prüfungen.** Der EA wurde in mehreren Runden adversariell geprüft: mehrere Prüfer mit
 getrennten Schwerpunkten (Strategie, Ausstieg, Persistenz, Neustart, Numerik, MQL5-Vertrag); jeder
@@ -239,15 +239,21 @@ Neu erzeugen: `tools/report/run_synth_eval.sh <ordner>`.
 Was daraus folgt:
 
 * **Keine Fehlalarme:** In den drei Welten ohne Vorhersagbarkeit meldet keine der sechs Prüfungen
-  einen Vorteil. Bei Seed 12 hatte der EA ein Zufallsmodell angenommen, das (a)–(d) erfüllt, weil es
-  die verlierende Basisstrategie meist auslässt. Erst der Vergleich mit Zufallsfiltern gleicher Größe
-  (e) lehnt es ab. Dass das Gate im EA ein Modell annimmt, ist also noch kein Nachweis.
-* **Positivkontrolle bestanden:** Wenn es einen linear lernbaren Effekt gibt (Seed 8), findet der EA
-  ihn vor dem Abschlusstest und hält ihn dort. Mit Lernen werden aus -0,17 R +0,08 R je Signal, der
+  einen Vorteil. Das Gate im EA hat dort aber in zwei von drei Welten Modelle angenommen, die nur
+  Zufall gelernt hatten:
+  * Seed 11, Mai 2023: t = 3,98 bei TR, 2,46 bei FT. Diese Modelle scheitern im Abschlusstest an
+    (b) und (e).
+  * Seed 12: TR im Juli 2023, FT im Oktober 2024. Diese Modelle erfüllen sogar (a)–(d), weil sie die
+    verlierende Basisstrategie meist auslassen. Erst der Vergleich mit Zufallsfiltern gleicher Größe
+    (e) lehnt sie ab.
+
+  Dass das Gate im EA ein Modell annimmt, ist also noch kein Nachweis.
+* **Positivkontrolle bestanden:** In der Welt mit linear lernbarem Effekt und Seed 8 findet der EA
+  den Effekt vor dem Abschlusstest (September 2023, beide Exit-Modi) und hält ihn dort. Mit Lernen werden aus -0,17 R +0,08 R je Signal, der
   Drawdown fällt von 67 R auf 8 R. Das Tester-Konto steht bei +682 USD statt -1 232 USD
   (10 000 USD Start, TR).
 * **Kein Automatismus:** Bei gleichem Effekt, aber anderem Kursverlauf (Seed 7), besteht kein
-  Kandidat die Prüfung. Meist scheitern sie an zu wenigen Trades im Prüfteil. Die UND-Regel der
+  Kandidat die Prüfung. Alle scheitern an zu wenigen Trades im Prüfteil. Die UND-Regel der
   Stufen-Welt bildet das lineare Modell nur unzureichend ab (Verbesserung, aber nicht besser als Zufall).
 * Die Basisstrategie verliert in allen künstlichen Welten nach Kosten. Das liegt an den künstlichen
   Kursen und sagt nichts über echtes Gold.
@@ -289,8 +295,10 @@ bleibt die Basisstrategie Standard. Zusätzlich sagt der Bericht, ob die empfohl
   Datensatz) aus der Emulation sind nicht mit MT5 austauschbar (anderes Speicherlayout der Strukturen);
   der EA liest immer nur seine eigenen Dateien.
 * **Lineares Modell.** Die Ridge-Regression kann Wechselwirkungen („nur wenn eng **und** in der
-  liquiden Zeit“) nicht abbilden. In der künstlichen Welt mit genau so einer Regel wurde nie ein
-  Modell angenommen – das Gate hat richtig abgelehnt, ein Vorteil war aber auch nicht zu holen.
+  liquiden Zeit“) nicht abbilden. In der künstlichen Welt mit genau so einer Regel (Stufen-Edge,
+  Seed 7) wurde im Hauptszenario erst im August 2025, also im Abschlusstest, ein Modell angenommen.
+  Es verbessert R je Signal um +0,08, ist aber nicht besser als Zufallsfilter gleicher Größe
+  (p = 0,12) und bleibt im Minus (-0,13 R je Signal).
 * **Begrenzte Aussagekraft.** Ein Jahr Abschlusstest liefert hier etwa 360 Basissignale; Vorteile
   unter rund 0.1 R je Signal sind damit kaum sicher nachzuweisen.
 * **Nachholphase.** Signale, die in die Nachholphase nach einem Neustart oder in das erste
@@ -299,10 +307,12 @@ bleibt die Basisstrategie Standard. Zusätzlich sagt der Bericht, ob die empfohl
   für das ganze Volumen; eine Notschließung schließt die Position ganz (Ereignis `FOREIGN_MERGE`).
 * **Start-Equity nach verpasstem Periodenbeginn** ist geschätzt: schwebende Gewinne/Verluste zum
   Periodenbeginn sind unbekannt und fehlen in der Schätzung. Ob der Periodenbeginn verpasst wurde,
-  erkennt der EA an Deals des Kontos seit Periodenbeginn und an der M1-Historie. Ist die Historie
-  direkt nach dem Terminalstart noch veraltet **und** gab es keinen Deal, gilt die Equity beim
-  ersten Tick als Referenz: ein Verlust, der in der Auszeit nur schwebend entstand (Position noch
-  offen), zählt dann nicht gegen die Tages-/Wochengrenze.
+  erkennt der EA zum einen an Deals auf dem eigenen Symbol seit Periodenbeginn, die vor dem aktuellen
+  Tick liegen. Deals auf anderen Symbolen zählen nicht, weil diese auch in der Gold-Handelspause
+  laufen. Zum anderen erkennt er es an der M1-Historie. Ist die Historie direkt nach dem
+  Terminalstart noch veraltet **und** gab es keinen solchen Deal, gilt die Equity beim ersten Tick
+  als Referenz. Ein Verlust aus der Auszeit zählt dann nicht gegen die Tages- und Wochengrenze, wenn
+  er nur schwebend ist (Position noch offen) oder auf anderen Symbolen entstand.
 * **Tag und Woche** richten sich nach der Serverzeit des Brokers.
 * `tester/run_all_tests.ps1` konnte hier nicht ausgeführt werden (kein Windows, kein Terminal).
 

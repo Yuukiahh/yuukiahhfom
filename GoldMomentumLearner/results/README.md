@@ -36,8 +36,9 @@ Neu erzeugen (etwa 10 Minuten bei 2 parallelen Läufen):
 ## Ergebnis
 
 R/Sig. = netto R je Basissignal im Abschlusstest. Ausgelassene oder blockierte Signale zählen 0 R.
-„Delta“, „KI unten“ und „Zufallsfilter p“ beziehen sich auf ADAPTIV gegenüber BASIS. In der Spalte
-„Kriterien“ steht für jedes erfüllte Kriterium (a)–(e) sein Buchstabe, für jedes nicht erfüllte ein „-“.
+„Delta“, „KI unten“, „Zufallsfilter p“ und „Kriterien“ beziehen sich auf ADAPTIV gegenüber BASIS. In
+der Spalte „Kriterien“ steht für jedes von ADAPTIV erfüllte Kriterium (a)–(e) sein Buchstabe, für jedes
+nicht erfüllte ein „-“.
 
 | Welt | Exit | Signale | BASIS | EINGEFR. | ADAPTIV | ADAPTIV nimmt | Delta | KI unten | Zufallsfilter p | Max-DD R BASIS / ADAPTIV | Stress BASIS | Stress ADAPTIV | Kriterien | robuster Vorteil | empfohlen | empf. R/Sig. |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|:---:|---|---:|
@@ -61,20 +62,26 @@ Bootstrap, Modell-Updates, ausgelassene Signale, reale Kontozahlen und den Abgle
 ## Was das zeigt
 
 1. **Keine Fehlalarme in Welten ohne Vorhersagbarkeit.** Keine der 6 Prüfungen in den Null-Welten
-   meldet einen Vorteil. In Seed 12 hat der EA allerdings 2023 ein Modell angenommen, das nur Zufall
-   gelernt hatte (TR-Lauf, t = 1,90 gegenüber der Basis in der Prüfung des EA). Im Abschlusstest erfüllt es
-   (a)–(d), weil es eine durch Kosten verlierende Basisstrategie meist auslässt. Erst Kriterium (e)
-   entlarvt das: Zufallsfilter, die gleich viele Signale nehmen, sind genauso gut. Das Gate im EA
-   allein ist also **kein** Beweis für einen Vorteil. Dafür ist der Abschlussbericht da.
+   meldet einen Vorteil. Das Gate im EA hat aber in 2 der 3 Null-Welten Modelle angenommen, die nur
+   Zufall gelernt hatten. Die t-Werte stammen aus der Prüfung im EA gegenüber der Basis:
+   * **Seed 11**, Mai 2023: t = 3,98 bei TR, 2,46 bei FT. Diese Modelle sind im ganzen
+     Abschlusstest aktiv und scheitern dort an (b) und (e).
+   * **Seed 12**: TR im Juli 2023 (t = 1,90), FT im Oktober 2024 (t = 1,78). Diese Modelle erfüllen
+     im Abschlusstest sogar (a)–(d), weil sie eine durch Kosten verlierende Basisstrategie meist
+     auslassen. Erst Kriterium (e) entlarvt das: Zufallsfilter, die gleich viele Signale nehmen, sind
+     genauso gut.
+
+   Das Gate im EA allein ist also **kein** Beweis für einen Vorteil. Dafür ist der Abschlussbericht
+   da.
 2. **Positivkontrolle bestanden.** In der Welt mit glattem, linear lernbarem Effekt (Seed 8)
    nimmt der EA im September 2023, vor dem Abschlusstest, ein Modell an. Im Abschlusstest wird
    die Basisstrategie damit von -0,17 auf +0,08 R je Signal (TR) bzw. von -0,16 auf +0,07 (FT)
    gehoben, der Drawdown fällt von 67 R auf 8 R. Alle fünf Kriterien sind erfüllt. Das Konto des
    Testers bestätigt das: +681,57 statt -1 231,94 USD bei 10 000 USD Start (TR).
 3. **Nicht jeder echte Effekt wird gefunden.** Mit derselben Art Effekt, aber einem anderen
-   Kursverlauf (Seed 7), wurde nie ein Modell angenommen. Fast alle Kandidaten scheitern an zu wenigen
-   Trades im Prüfteil (`TRADES_CAND`). Rund 1 100 Beobachtungen in 3,5 Jahren sind für dieses Lernziel
-   wenig.
+   Kursverlauf (Seed 7), wurde nie ein Modell angenommen. Alle Kandidaten scheitern an zu wenigen
+   Trades im Prüfteil (`TRADES_CAND`, 8 von 8 Prüfungen in jedem Lauf). Rund 1 000 Beobachtungen
+   (1 007) in 3,5 Jahren sind für dieses Lernziel wenig.
 4. **UND-Regeln liegen dem linearen Modell schlecht.** In der Stufen-Welt nimmt ADAPTIV erst im August
    2025 ein Modell an und verbessert sich um +0,08 R je Signal. Das ist aber nicht besser als ein
    Zufallsfilter (p = 0,12) und bleibt im Minus.
@@ -90,7 +97,7 @@ nachweisen, wenn es einen gibt, und meldet in Welten ohne Vorhersagbarkeit keine
 XAUUSD einen Vorteil gibt und ob die Strategie dort überhaupt profitabel ist, muss die Auswertung in
 MetaTrader 5 mit echten Ticks zeigen (`tester/run_all_tests.ps1 -RunReport`).
 
-Die Läufe wurden vor der letzten Korrektur der Perioden-Referenz nach einem Terminalstart gemacht
-(Commit 9ee4500). Diese Korrektur greift nur live beim ersten Tick nach einem Neustart. Ein
-Kontrolllauf (Glatter Edge Seed 8, TR, ADAPTIV) mit dem korrigierten EA ergab byte-gleiche
+Die Läufe wurden vor den letzten Korrekturen der Perioden-Referenz nach einem Terminalstart gemacht.
+Diese Korrekturen greifen nur live beim ersten Tick nach einem Neustart. Zwei Kontrollläufe mit dem
+korrigierten EA (Glatter Edge Seed 8 TR ADAPTIV, Null Seed 12 FT ADAPTIV) ergaben byte-gleiche
 `observations.csv` und `executions.csv`.

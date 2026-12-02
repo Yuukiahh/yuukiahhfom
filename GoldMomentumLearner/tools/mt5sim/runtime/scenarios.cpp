@@ -1319,15 +1319,40 @@ int scnPeriodReferenceRestart(const RunOptions& base, const std::string& outDir)
     int64_t r = s.eaNow();
     s.info("case A attempt " + std::to_string(attempt) + ": " + fmtTime(t.nowMsc / 1000) + " balance " +
            std::to_string(t.balance) + " equity " + std::to_string(t.equity) + " (EA position open, market closed)");
-    if (!s.S.restart(20 * MIN, false)) break;
+    // during the downtime: a foreign deal on another symbol at 00:05 of the new day, i.e. after the
+    // day start but before the first gold tick (other markets trade in the gold daily break)
+    bool foreign = false;
+    if (!s.S.restart(20 * MIN, false, [&] {
+          Deal fd;
+          fd.ticket = t.nextDealTicket++;
+          fd.msc = ((t.nowMsc / 1000 / 86400) + 1) * 86400 * 1000 + 5 * 60 * 1000;
+          fd.type = DEAL_TYPE_BUY;
+          fd.entry = DEAL_ENTRY_IN;
+          fd.magic = 0;
+          fd.positionId = (long)fd.ticket;
+          fd.volume = 0.01;
+          fd.price = 1.2;
+          fd.commission = -0.07;
+          fd.symbol = "EURUSD";
+          fd.comment = "foreign";
+          t.balance += fd.commission;
+          fd.balanceAfter = t.balance;
+          t.dealIndex[fd.ticket] = t.deals.size();
+          t.deals.push_back(fd);
+          foreign = true;
+        }))
+      break;
     s.runUntil(s.S.endMsc(), [&](Terminal&) { return s.countEvents("NEW_DAY", r) > 0; }, MIN);
     std::string eq, ref;
     if (!newDayAfter(r, eq, ref)) continue;
     caseA = true;
-    s.check(!eq.empty() && eq == ref, "case A: NEW_DAY reference = equity at the first tick of the day (no balance estimate)",
+    s.check(foreign, "case A: foreign EURUSD deal booked in the daily break before the first gold tick");
+    s.check(!eq.empty() && eq == ref,
+            "case A: NEW_DAY reference = equity at the first tick of the day (no balance estimate, a foreign "
+            "deal in the break does not count as a missed day start)",
             "equity=" + eq + " reference=" + ref);
   }
-  s.check(caseA, "case A observed (restart in the daily break with an EA position in floating loss)");
+  s.check(caseA, "case A observed (restart in the daily break with an EA position in floating loss and a foreign deal)");
   // ---- B: losing EA trade closed today, state lost, restart the same day (credit account)
   // ---- C: as B, but the terminal's local M1 history is still stale at the restart (newest bar from
   //         the previous day): the realized loss of the day must still count (finding PERS-4a-stale-m1)

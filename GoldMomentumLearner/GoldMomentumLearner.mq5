@@ -2649,8 +2649,11 @@ double GML_FloatingPl()
    return f;
   }
 
-// true if the account history holds a buy/sell deal (any symbol) at or after 'from'
-bool GML_DealSince(const datetime from)
+// true if the account history holds a buy/sell deal on this symbol in [from, now): this symbol
+// traded in the period before the current tick. Deals on other symbols do not count (they can trade
+// while this symbol is still closed: daily break, Monday open), nor does a fill in the second of
+// the current tick (e.g. SL/TP on the session-open gap tick, also seen by a running EA).
+bool GML_DealSince(const datetime from, const datetime now)
   {
    if((long)from <= 0)
       return false;
@@ -2662,7 +2665,10 @@ bool GML_DealSince(const datetime from)
       ulong dt = HistoryDealGetTicket(k);
       if(dt == 0)
          continue;
-      if((long)HistoryDealGetInteger(dt, DEAL_TIME) < (long)from)
+      long tm = HistoryDealGetInteger(dt, DEAL_TIME);
+      if(tm < (long)from || tm >= (long)now)
+         continue;
+      if(HistoryDealGetString(dt, DEAL_SYMBOL) != _Symbol)
          continue;
       long typ = HistoryDealGetInteger(dt, DEAL_TYPE);
       if(typ == (long)DEAL_TYPE_BUY || typ == (long)DEAL_TYPE_SELL)
@@ -2671,15 +2677,16 @@ bool GML_DealSince(const datetime from)
    return false;
   }
 
-// true if this EA instance did not see the start of the period [ps, now): the account traded in the
-// period before this first tick, or the period already had M1 bars before the current minute.
+// true if this EA instance did not see the start of the period [ps, now): this symbol traded in the
+// period before the current tick, or the period already had M1 bars before the current minute.
 // Unknown (no bars yet) counts as missed: conservative estimate. The deal check comes first because
 // the M1 history can still be stale right after a terminal start (newest local bar older than ps).
-// Stale history and no deal in the period still count as 'not missed', so a loss that is only
-// floating (position still open) while the EA was offline is not added to the reference.
+// Stale history and no deal on this symbol in the period still count as 'not missed', so a loss
+// while the EA was offline that is only floating (position still open) or on other symbols is not
+// added to the reference.
 bool GML_PeriodMissed(const datetime ps, const datetime now)
   {
-   if(GML_DealSince(ps))
+   if(GML_DealSince(ps, now))
       return true;
    long cur = (long)now - ((long)now % 60);
    if(cur - 1 < (long)ps)

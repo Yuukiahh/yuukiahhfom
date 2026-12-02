@@ -497,6 +497,37 @@ static void test_copyrates_by_time() {
   CHECK(tk[0].time_msc == ms("2021.01.05 10:04:59"));
 }
 
+// scenario hook staleM1BeforeSec: M1 series end before the cut (stale local history after a terminal
+// start); the max-bars window is anchored at the visible end, other timeframes are unaffected
+static void test_stale_m1_hook() {
+  SimConfig cfg;
+  cfg.maxBars = 2;
+  Fixture f({{"2021.01.05 10:00:10", 0, 1800.00, 1800.20},
+             {"2021.01.05 10:01:10", 0, 1801.00, 1801.20},
+             {"2021.01.05 10:02:10", 0, 1802.00, 1802.20},
+             {"2021.01.05 10:03:10", 0, 1803.00, 1803.20},
+             {"2021.01.05 10:04:10", 0, 1804.00, 1804.20}},
+            cfg);
+  f.stepN(5);
+  MqlArray<MqlRates> r;
+  datetime t0 = (datetime)(ms("2021.01.05 10:00:00") / 1000);
+  CHECK(Bars("XAUUSD.r", PERIOD_M1) == 2);
+  CHECK(CopyRates("XAUUSD.r", PERIOD_M1, 0, 1, r) == 1 && r[0].time == t0 + 240);
+  f.T->staleM1BeforeSec = (int64_t)t0 + 180;  // hides the 10:03 and 10:04 bars
+  CHECK(Bars("XAUUSD.r", PERIOD_M1) == 2);    // still maxBars bars, ending at the newest local bar
+  CHECK(CopyRates("XAUUSD.r", PERIOD_M1, 0, 2, r) == 2 && r[0].time == t0 + 60 && r[1].time == t0 + 120);
+  CHECK(CopyRates("XAUUSD.r", PERIOD_M1, 2, 1, r) == -1);
+  CHECK(CopyRates("XAUUSD.r", PERIOD_M1, (datetime)(t0 + 240), 1, r) == 1 && r[0].time == t0 + 120);
+  CHECK(CopyRates("XAUUSD.r", PERIOD_M1, (datetime)(t0 + 59), 1, r) == -1);  // 10:00 is outside the window
+  CHECK(CopyRates("XAUUSD.r", PERIOD_M1, (datetime)t0, (datetime)(t0 + 600), r) == 2 && r[1].time == t0 + 120);
+  CHECK(CopyRates("XAUUSD.r", PERIOD_M5, 0, 1, r) == 1 && r[0].close == 1804.00);  // M5 unaffected
+  f.T->staleM1BeforeSec = (int64_t)t0 - 60;  // everything hidden
+  CHECK(Bars("XAUUSD.r", PERIOD_M1) == 0);
+  CHECK(CopyRates("XAUUSD.r", PERIOD_M1, 0, 1, r) == -1);
+  f.T->staleM1BeforeSec = 0;
+  CHECK(CopyRates("XAUUSD.r", PERIOD_M1, 0, 1, r) == 1 && r[0].time == t0 + 240);
+}
+
 // results go to volatile globals so that the compiler cannot drop the faulting operations
 static volatile double g_dsink = 0;
 static volatile int g_isink = 0;
@@ -788,6 +819,7 @@ static const TestCase kTests[] = {
     {"hedging_partial_close_and_history", test_hedging_partial_close_and_history},
     {"files_atomic_move", test_files_atomic_move},
     {"copyrates_by_time", test_copyrates_by_time},
+    {"stale_m1_hook", test_stale_m1_hook},
     {"fp_trap", test_fp_trap},
     {"strings_format", test_strings_format},
     {"timer_and_time", test_timer_and_time},
