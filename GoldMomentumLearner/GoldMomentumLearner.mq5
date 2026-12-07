@@ -6001,7 +6001,7 @@ double OnTester()
                                          rF.skipped, rF.skipWin, rF.skipWinR, rF.skipLoss, rF.skipLossR));
          FileWriteString(h, StringFormat("ADAPTIV   %d ausgelassen: %d Gewinner (%+.2fR) / %d Verlierer (%+.2fR)\r\n",
                                          rA.skipped, rA.skipWin, rA.skipWinR, rA.skipLoss, rA.skipLossR));
-         FileWriteString(h, StringFormat("\r\nKostensensitivitaet (Zusatzkosten je Trade in Preis):\r\n"));
+         FileWriteString(h, "\r\nKostensensitivitaet (Zusatzkosten je Trade in Preis):\r\n");
          FileWriteString(h, StringFormat("+%.2f: Basis %+.2fR (%+.4f/Sig) | Eingefroren %+.2fR (%+.4f/Sig) | Adaptiv %+.2fR (%+.4f/Sig)\r\n",
                                          InpReportExtraCost1, rB1.totalR, rB1.rps, rF1.totalR, rF1.rps, rA1.totalR, rA1.rps));
          FileWriteString(h, StringFormat("+%.2f: Basis %+.2fR (%+.4f/Sig) | Eingefroren %+.2fR (%+.4f/Sig) | Adaptiv %+.2fR (%+.4f/Sig)\r\n",

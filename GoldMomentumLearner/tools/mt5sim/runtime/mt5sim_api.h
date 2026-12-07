@@ -860,14 +860,18 @@ std::string PrintValueString(const FmtArg& a);
 void PrintImpl(const std::string& line);
 void CommentImpl(const std::string& text);
 
+// MetaEditor rejects StringFormat/PrintFormat with only the format string ("wrong parameters count"):
+// at least one argument after the format string is required (use a plain string otherwise)
 template <class... A>
 string StringFormat(const string& format, const A&... args) {
+  static_assert(sizeof...(A) >= 1, "StringFormat: MetaEditor needs at least one argument after the format string");
   MT5SIM_API_GUARD;
   FmtArg arr[sizeof...(A) + 1] = {MakeFmtArg(args)...};
   return string(FormatImpl(format.s, arr, (int)sizeof...(A)));
 }
 template <class... A>
 void PrintFormat(const string& format, const A&... args) {
+  static_assert(sizeof...(A) >= 1, "PrintFormat: MetaEditor needs at least one argument after the format string");
   MT5SIM_API_GUARD;
   FmtArg arr[sizeof...(A) + 1] = {MakeFmtArg(args)...};
   PrintImpl(FormatImpl(format.s, arr, (int)sizeof...(A)));

@@ -98,6 +98,9 @@ COMPILE_FAIL_CASES = {
     "cpp_library": "int OnInit() { double x = std::sqrt(2.0); return(INIT_SUCCEEDED); }",
     "string_plus_number": "int OnInit() { string s = \"a\"; s = s + 5; return(INIT_SUCCEEDED); }",
     "struct_by_value_format_long_d": "int OnInit() { long v = 5; string s = StringFormat(\"%d\", v); return(INIT_SUCCEEDED); }",
+    # MetaEditor: "wrong parameters count" for a format call with only the format string
+    "stringformat_no_args": "int OnInit() { string s = StringFormat(\"text\\r\\n\"); return(INIT_SUCCEEDED); }",
+    "printformat_no_args": "int OnInit() { PrintFormat(\"text\"); return(INIT_SUCCEEDED); }",
 }
 # the last case compiles (it is a runtime check in mt5sim); it is listed to document that
 EXPECT_COMPILE = {"struct_by_value_format_long_d"}

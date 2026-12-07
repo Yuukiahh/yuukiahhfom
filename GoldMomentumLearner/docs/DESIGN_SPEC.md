@@ -652,7 +652,8 @@ Fill-Abweichung real-virtuell: avg -0.03R (12 Trades)
    structs or arrays.
 5. Initialize every local variable at declaration; `ZeroMemory(s)` every local struct.
 6. Never cast to string (`(string)x`); use `IntegerToString`, `DoubleToString`, `TimeToString`,
-   `StringFormat`. Never add two string literals with `+`. Long values in format strings: `%I64d`.
+   `StringFormat` (always with at least one argument after the format string: MetaEditor rejects
+`StringFormat("text")` with "wrong parameters count"; use the plain string). Never add two string literals with `+`. Long values in format strings: `%I64d`.
 7. No `EnumToString`; write explicit name functions.
 8. Guard EVERY division against zero (MQL5 aborts the EA on zero divide, also for doubles).
 9. Explicit casts for narrowing conversions (`(int)`, `(long)`, `(datetime)`, `(double)`).
