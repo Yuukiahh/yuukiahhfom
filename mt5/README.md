@@ -55,7 +55,9 @@ man in den Videos). Der PC bzw. VPS muss durchgehend laufen.
 1. MetaTrader 5 am PC öffnen → Menü **Datei → Dateiordner öffnen**.
 2. Ordner `MQL5/Experts` öffnen und `GoldStraddleScalper.mq5` hineinkopieren.
 3. In MT5 **F4** drücken (MetaEditor), die Datei öffnen und **F7** (Kompilieren) drücken.
-   Unten muss „0 errors“ stehen.
+   Unten muss „0 errors“ stehen. Warnungen (gelb) sind unkritisch. Sollte dort doch ein Fehler
+   stehen: Zeilennummer und Meldung kopieren – der Code wurde ohne MetaEditor geprüft
+   (siehe Abschnitt 9), dieser Schritt ist also der erste echte Kompilierlauf.
 4. Zurück in MT5: XAUUSD-Chart öffnen, Zeitrahmen **M1**.
 5. Im Navigator unter „Expert Advisors“ den EA auf den Chart ziehen.
 6. Reiter **Allgemein**: „Algo-Trading erlauben“ anhaken.
@@ -217,6 +219,43 @@ Nur Geld einsetzen, dessen Verlust verkraftbar ist.
 | „Symbol erlaubt keine Stop-Orders“ / „keinen Stop-Loss“ | Symbol beim Broker dafür nicht freigegeben |
 | „Lot … außerhalb Broker-Grenzen“ | `InpLots` an Mindest-/Höchstlot des Brokers anpassen |
 | „Pause: Spread zu hoch“ | normal bei News/Mitternacht; endet von selbst |
+| „Pause: Zu wenig freie Margin“ | Kontostand reicht für den Lot nicht – `InpLots` senken oder Geld einzahlen |
+| „Pause: Lot zu klein für dieses Symbol/Konto“ | im Risiko-Modus ergibt die Rechnung weniger als den Mindestlot |
+| „Pause: Broker-Limit für Pending-Orders erreicht“ | zu viele offene Orders auf dem Konto – andere Orders löschen |
 | „Pause: Markt geschlossen“ / „Pause vor Handelsschluss“ | normal außerhalb der Handelszeiten |
 | Orders weiter weg als 0.60 | Stops Level des Brokers ist größer (siehe Abschnitt 5) |
 | Keine Orders, keine Meldung | Reiter „Experten“ und „Journal“ unten im Terminal lesen |
+
+---
+
+## 9. Wie der Bot geprüft wurde
+
+In dieser Umgebung gab es **keinen MetaTrader**. Der EA wurde deshalb weder im MetaEditor
+kompiliert noch im Strategietester oder auf einem Konto gestartet. Geprüft wurde so:
+
+- **Broker-Simulator:** Der unveränderte `.mq5`-Quelltext wird automatisch nach C++ übersetzt und
+  gegen einen nachgebauten MT5-Handelsserver ausgeführt (Stops Level, Freeze Level, Füllarten,
+  Handelszeiten, Margin, Hedging/Netting, verzögerte Terminal-Daten, verlorene Ereignisse,
+  eingestreute Server-Fehler).
+- **49 Szenarien** – darunter die Zahlen aus den Videos (Orderpreise, +5.90, −10.00, Trailing-Stufen),
+  Neustart mit offener Position, Spread-Spitzen, Handelsschluss, Wochenende, Tageslimits,
+  manuelles Löschen/Schließen, fehlende Margin.
+- **Dauertest:** 1 080 000 zufällige Ticks in 9 Broker-Varianten mit Fehlern vom Server. Nach
+  jedem Tick wird geprüft: nie mehr als ein Buy-Stop und ein Sell-Stop, nie eine Position ohne
+  Stop-Loss, der Stop-Loss wandert nie zurück, die Gegenorder wird nach einem Einstieg gelöscht, jede
+  neue Order hat den erwarteten Abstand, Stop 1.00 und Lot 0.10.
+- **Gegentest:** 10 absichtlich eingebaute Fehler im EA (z. B. falscher Abstand, Gegenorder wird
+  nicht gelöscht) werden von den Tests alle erkannt.
+- **Namensprüfung:** Jede verwendete MQL5-Funktion und -Konstante wurde mit der offiziellen
+  MQL5-Dokumentation abgeglichen.
+
+Was das **nicht** ersetzt: den echten Kompilierlauf (F7), einen Test im Strategietester mit
+realen Ticks und einige Tage auf einem Demokonto beim eigenen Broker. Der Simulator ist ein
+Nachbau – ein echter Server kann sich in Details anders verhalten.
+
+Tests selbst starten (Linux, macOS oder WSL mit `g++` und `python3`):
+
+```
+bash tests/run_tests.sh
+python3 tests/mutation_test.py
+```

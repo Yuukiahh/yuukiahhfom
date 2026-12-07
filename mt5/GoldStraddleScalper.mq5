@@ -120,6 +120,8 @@ bool     g_fatal         = false;     // dauerhaftes Problem, kein Handel
 string   g_fatalText     = "";
 string   g_status        = "Start";
 string   g_blockReason   = "";
+string   g_placeNote     = "";        // warum gerade kein Paar gesetzt werden kann (Lot/Margin/Limit)
+string   g_placeNoteLogged = "";
 string   g_lastLoggedBlock = "";
 
 double   g_entryDist     = 0.0;
@@ -970,7 +972,7 @@ void PlacePair(const MqlTick &tick)
    double lots=CalcLots(slDist);
    if(lots<=0.0)
      {
-      g_blockReason="Lot zu klein fuer dieses Symbol/Konto";
+      g_placeNote="Lot zu klein fuer dieses Symbol/Konto";
       g_nextPlaceMs=NowMs()+60000;
       return;
      }
@@ -979,7 +981,7 @@ void PlacePair(const MqlTick &tick)
    long limitOrders=AccountInfoInteger(ACCOUNT_LIMIT_ORDERS);
    if(limitOrders>0 && OrdersTotal()+2>(int)limitOrders)
      {
-      g_blockReason="Broker-Limit fuer Pending-Orders erreicht";
+      g_placeNote="Broker-Limit fuer Pending-Orders erreicht";
       g_nextPlaceMs=NowMs()+60000;
       return;
      }
@@ -990,7 +992,7 @@ void PlacePair(const MqlTick &tick)
      {
       if(margin>0.0 && AccountInfoDouble(ACCOUNT_MARGIN_FREE)<margin*1.2)
         {
-         g_blockReason="Zu wenig freie Margin";
+         g_placeNote="Zu wenig freie Margin";
          g_nextPlaceMs=NowMs()+60000;
          return;
         }
@@ -1625,14 +1627,23 @@ void Manage()
      }
    if(nowMs<g_nextPlaceMs)
      {
-      g_status="Naechster Versuch gleich";
+      g_status=(g_placeNote!="" ? "Pause: "+g_placeNote : "Naechster Versuch gleich");
       return;
      }
+   g_placeNote="";
    PlacePair(tick);
-   if(g_blockReason!="")
-      g_status="Pause: "+g_blockReason;
-   else
+   if(g_placeNote!=g_placeNoteLogged)
+     {
+      if(g_placeNote!="")
+         LogInfo("Pause: "+g_placeNote);
+      g_placeNoteLogged=g_placeNote;
+     }
+   if(g_placeNote!="")
+      g_status="Pause: "+g_placeNote;
+   else if(g_trkBuy!=0 && g_trkSell!=0)
       g_status="Warte auf Ausbruch (BUY STOP + SELL STOP aktiv)";
+   else
+      g_status="Naechster Versuch gleich";
   }
 
 //+------------------------------------------------------------------+
@@ -1669,6 +1680,8 @@ int OnInit()
    g_fatalText="";
    g_status="Start";
    g_blockReason="";
+   g_placeNote="";
+   g_placeNoteLogged="";
    g_lastLoggedBlock="";
    g_learnedExtra=0.0;
    g_trkBuy=0;
