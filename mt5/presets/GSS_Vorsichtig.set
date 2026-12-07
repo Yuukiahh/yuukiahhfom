@@ -1,0 +1,40 @@
+; GoldStraddleScalper - Preset "Vorsichtig"
+; Gleiche Strategie wie im Video, aber mit eingeschalteten Schutzgrenzen:
+; engerer Spread-Filter, Tagesverlust-Limit, Pause nach Verlustserie,
+; News-Pause und hoechstens eine SL-Aenderung pro 250 ms.
+; Die Betraege gelten fuer Lot 0.10 (1 Stop-Loss = ca. 10 USD) - bei anderem Lot anpassen.
+InpEntryDistance=0.6
+InpStopLoss=1.0
+InpTakeProfit=0.0
+InpTrailStart=0.5
+InpTrailDistance=0.5
+InpTrailStep=0.02
+InpTrailMinIntervalMs=250
+InpLotMode=0
+InpLots=0.1
+InpRiskPercent=1.0
+InpMaxSpread=0.25
+InpCancelOnSpread=true
+InpNoTradeBeforeEndMin=15
+InpNoTradeAfterStartMin=15
+InpClosePosBeforeEndMin=3
+InpUseTimeWindow=true
+InpTimeStart=03:00
+InpTimeEnd=22:30
+InpMaxTickAgeSec=30
+InpDailyLossLimit=50.0
+InpDailyProfitTarget=0.0
+InpMaxTradesPerDay=0
+InpMaxConsecLosses=4
+InpCooldownMinutes=30
+InpMinEquity=0.0
+InpMaxRequestsPerDay=0
+InpUseNewsFilter=true
+InpNewsMinutesBefore=5
+InpNewsMinutesAfter=5
+InpMagic=20261207
+InpComment=GSS
+InpSlippagePoints=30
+InpDeletePendingsOnRemove=true
+InpShowPanel=true
+InpVerboseLog=false

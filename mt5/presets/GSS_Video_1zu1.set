@@ -1,0 +1,38 @@
+; GoldStraddleScalper - Preset "Video 1:1"
+; Werte so, wie sie in den beiden Videos gemessen wurden (XAUUSD, M1, Lot 0.10).
+; Laden: EA auf den Chart ziehen -> Reiter "Eingaben" -> "Laden" -> diese Datei.
+InpEntryDistance=0.6
+InpStopLoss=1.0
+InpTakeProfit=0.0
+InpTrailStart=0.5
+InpTrailDistance=0.5
+InpTrailStep=0.01
+InpTrailMinIntervalMs=0
+InpLotMode=0
+InpLots=0.1
+InpRiskPercent=1.0
+InpMaxSpread=0.3
+InpCancelOnSpread=true
+InpNoTradeBeforeEndMin=10
+InpNoTradeAfterStartMin=10
+InpClosePosBeforeEndMin=2
+InpUseTimeWindow=false
+InpTimeStart=01:05
+InpTimeEnd=23:50
+InpMaxTickAgeSec=60
+InpDailyLossLimit=0.0
+InpDailyProfitTarget=0.0
+InpMaxTradesPerDay=0
+InpMaxConsecLosses=0
+InpCooldownMinutes=30
+InpMinEquity=0.0
+InpMaxRequestsPerDay=0
+InpUseNewsFilter=false
+InpNewsMinutesBefore=5
+InpNewsMinutesAfter=5
+InpMagic=20261207
+InpComment=GSS
+InpSlippagePoints=30
+InpDeletePendingsOnRemove=true
+InpShowPanel=true
+InpVerboseLog=false
